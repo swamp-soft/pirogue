@@ -335,16 +335,12 @@ pub fn search(root: &Path, query: &Query, control: &Control) -> io::Result<Resul
             .same_file_system(true)
             .threads(query.workers)
             .filter_entry(|e| {
-                if e.depth() > 0 && e.file_name() == ".git" {
-                    return false;
-                }
+                let include = e.depth() == 0 || e.file_name() != ".git";
                 #[cfg(windows)]
-                if e.file_type().is_some_and(|t| t.is_dir())
-                    && !e.path().symlink_metadata().is_ok_and(|m| !is_link(&m))
-                {
-                    return false;
-                }
-                true
+                let include = include
+                    && (!e.file_type().is_some_and(|t| t.is_dir())
+                        || e.path().symlink_metadata().is_ok_and(|m| !is_link(&m)));
+                include
             });
         walk.build_parallel().run(|| {
             let mut worker = Worker::new(matcher.clone());
@@ -419,6 +415,9 @@ mod tests {
         fs::write(p.join(".gitignore"), "skip\n").unwrap();
         fs::write(p.join("skip"), "needle").unwrap();
         fs::write(p.join(".hidden"), "needle").unwrap();
+        // Even --hidden --no-ignore skips a nested repository's metadata.
+        fs::create_dir_all(p.join("nested/.git")).unwrap();
+        fs::write(p.join("nested/.git/config"), "needle").unwrap();
         fs::write(p.join("binary"), "needle\0").unwrap();
         fs::write(p.join("a"), "nEeDLE\r\nx needle\nneedle").unwrap();
         let mut q = query("needle");
