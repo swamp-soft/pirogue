@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check documentation and packaging helpers
+        run: python tools/check_docs.py
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test programs, PTYs and command-line workflows
+        run: cargo test --locked --all-targets
+      - name: Test live tab transfers, paste and close review
+        shell: bash
+        run: |
+          cargo build --locked --bin piro
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            export PIROGUE_TEST_CLI="$(cygpath -am target/debug/piro.exe)"
+          else
+            export PIROGUE_TEST_CLI="$PWD/target/debug/piro"
+          fi
+          cargo test --locked --bin pirogue desktop_pty -- --ignored --test-threads=1
+      - name: Test installer validation
+        run: python tools/test_installer.py
+      - name: Package and check the native binaries
+        run: python tools/package.py --output dist/candidate
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pirogue-${{ runner.os }}-${{ runner.arch }}
+          path: dist/candidate/*
+          if-no-files-found: error
+          retention-days: 7

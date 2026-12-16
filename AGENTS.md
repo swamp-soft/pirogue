@@ -8,6 +8,15 @@ test documents to source control.
 ## Orientation
 
 - `src/main.rs` and `src/ui/` own desktop startup, layout, commands and rendering.
+- `src/launch/` authenticates local peers and routes bounded launch requests.
+  The host in `src/ui/desktop.rs` owns native viewports. Move the original tab
+  and PTY together. Never replay a terminal to simulate a live move.
+- `src/lanes/` owns local definitions, leases, signals and the Hogwatch reader.
+  Keep the supported clients explicit and secrets out of status messages.
+- `src/themes/` adapts the shared palette format to Bayou. Run
+  `python3 tools/sync_themes.py ../hogwatch --check` when both trees are present.
+  The check covers the theme engine, native title bar, guide, template and
+  common packaging helpers. Both repositories build independently.
 - `src/bin/piro.rs` and `src/cli.rs` own synchronous CLI parsing and output.
 - `src/shell/` passes argument tokens to native programs. Keep the system shell
   opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
@@ -48,13 +57,14 @@ when handing off app management to platform tools.
 
 ## Validation
 
-Run on Windows x64 and Linux x86-64. Rust 1.93 or newer is required.
+Run on Windows x64, Linux x86-64 and macOS on Apple Silicon and Intel. Rust 1.93 or newer is required.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release --bins
+python3 tools/check_docs.py
 python3 tools/package.py --output target/candidate
 python3 tools/test_installer.py
 ```
@@ -85,9 +95,16 @@ Opt-in tests require extra resources. Select each explicitly.
   CLI path to check a release archive.
 - `cargo test --locked --bin pirogue hidden_frame_routes_native_hits -- --ignored`
   verifies Windows hit targets using a private hidden window.
+- `py -3 tools/check_windows.py target/debug` exercises native Windows tab
+  routing and transfers in both directions. It creates an isolated desktop,
+  verifies all window handles and never switches the input desktop.
 - On Windows, `py -3 tools/check_console.py target/debug` verifies the desktop
   CLI in an isolated hidden console and sends Ctrl+C only after checking that
   every attached process belongs to that test.
+- `cargo test --locked --bin pirogue desktop_pty_moves -- --ignored` uses
+  `PIROGUE_TEST_CLI` to verify continuity of a real shell, its saved output
+  and its process ID after a move. Also try dragging between two windows
+  launched from one installation, then starting `pirogue` in the moved tab.
 - `cargo test --locked --bin pirogue desktop_pty_interactions -- --ignored`
   uses a trusted absolute `PIROGUE_TEST_CLI` path to exercise paste, drag-and-drop,
   selection, copy, scrolling and resizing in a private egui context.

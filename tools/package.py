@@ -1,4 +1,4 @@
-"""Build, check and archive Pirogue for the current x86-64 host. Python 3.10+."""
+"""Build, check and archive Pirogue for the current host. Python 3.10+."""
 import argparse
 import hashlib
 import json
@@ -14,10 +14,14 @@ import time
 import zipfile
 
 from notices import notices
+import suite
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
-TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+MACOS = sys.platform == "darwin"
+TARGET = suite.native_target()
+GUIDES = ("docs/START.md", "docs/SESSIONS.md", "docs/LANES.md",
+          "themes/README.md", "docs/REFERENCE.md")
 SUFFIX = ".exe" if WINDOWS else ""
 PROGRAMS = ("piro", "pirogue")
 DOCUMENTS = ("README.md", "SECURITY.md", "THIRD-PARTY-NOTICES.txt")
@@ -28,7 +32,7 @@ def output(*args, env=None):
 
 
 def build():
-    if sys.platform not in ("linux", "win32") or f"host: {TARGET}" not in output("rustc", "-vV").decode():
+    if sys.platform not in ("linux", "win32", "darwin") or f"host: {TARGET}" not in output("rustc", "-vV").decode():
         raise SystemExit(f"Run on the native {TARGET} Rust toolchain")
     # An explicit target keeps a running Windows development build unlocked.
     flags = []
@@ -42,6 +46,8 @@ def build():
         flags.append(f"--remap-path-prefix={Path(os.environ['CARGO_HOME']).resolve()}=/build/cargo")
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
     env.pop("RUSTFLAGS", None)
+    if MACOS:
+        env.setdefault("MACOSX_DEPLOYMENT_TARGET", "12.0")
     subprocess.run(args, check=True, cwd=ROOT, env=env)
     meta = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
                              "--filter-platform", TARGET, env=env))
@@ -83,6 +89,9 @@ def verify_program(binary, version):
         for word in (binary.name, "FileVersion", "ProductVersion", version):
             if (word + "\0").encode("utf-16-le") not in data:
                 raise ValueError(f"Missing executable metadata for {word}")
+    elif MACOS:
+        # Verify deployment target and architecture during app assembly.
+        required, report = (), ""
     else:
         report = output("readelf", "-hW", "-lW", "-dW", binary,
                         env=dict(os.environ, LC_ALL="C")).decode("ascii", "replace")
@@ -174,7 +183,7 @@ def main():
     destination = parser.parse_args().output.resolve()
     source, version, attribution = build()
     destination.mkdir(exist_ok=True, parents=True)
-    ext = ".zip" if WINDOWS else ".tar.gz"
+    ext = ".zip" if WINDOWS or MACOS else ".tar.gz"
     name = f"pirogue-v{version}-{TARGET}{ext}"
     with tempfile.TemporaryDirectory(dir=destination) as temp:
         staging = Path(temp) / "package"
@@ -187,10 +196,16 @@ def main():
         for doc in DOCUMENTS:
             if doc == "THIRD-PARTY-NOTICES.txt":
                 (staging / doc).write_text(attribution, encoding="utf8", newline="\n")
+            elif doc == "README.md":
+                (staging / doc).write_bytes(suite.offline_readme(ROOT, GUIDES).encode("utf8"))
             else:
                 shutil.copyfile(ROOT / doc, staging / doc)
         candidate = Path(temp) / name
-        archive(staging, candidate)
+        if MACOS:
+            suite.mac_archive(staging, candidate, "Pirogue", version, "pirogue", "piro",
+                              ROOT / "resources/pirogue.png")
+        else:
+            archive(staging, candidate)
         checksum = hashlib.sha256(candidate.read_bytes()).hexdigest() + "  " + name + "\n"
         manifest = Path(temp) / (name + ".sha256")
         manifest.write_text(checksum, encoding="ascii", newline="\n")

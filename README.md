@@ -1,323 +1,69 @@
-# Pirogue
+<p align="center">
+  <img src="resources/pirogue.png" width="88" height="88" alt="">
+</p>
 
-Pirogue is a Rust desktop terminal and file workbench for Windows x64 and Linux x86-64.
-Use `pirogue` for the desktop, `piro shell` for the shell in any terminal, and `piro` for scripts.
+<h1 align="center">Pirogue</h1>
 
-This is an early local preview. Choose the combined installer for both apps or
-a portable archive for Pirogue alone. Both keep your default shell.
+<p align="center">
+  <strong>A terminal for the work you keep running.</strong><br>
+  Native Rust desktop &nbsp; · &nbsp; Piro shell &nbsp; · &nbsp; Local CLI
+</p>
 
-## Install Pirogue and Hogwatch
+<div align="center">
 
-Use trusted packages and compare the SHA-256 digest before running a setup file.
-The local preview is unsigned. The standard installer includes both desktops and
-both console programs. It does not install drivers or an elevated provider.
+[Install](docs/START.md) · [Tabs](docs/SESSIONS.md) · [Lanes](docs/LANES.md) · [Themes](themes/README.md) · [Reference](docs/REFERENCE.md)
 
-**Windows x64.** Run the suite MSI as your normal account. Open Pirogue or Hogwatch
-from Start, or start a fresh terminal. The installation uses one user PATH entry,
-`%LOCALAPPDATA%\Programs\Pirogue\bin`. Existing terminal processes may still have
-the previous PATH. The Start menu also includes Piro shell, Hogwatch TUI,
-Situation Room and Agent queue. Close the suite before upgrading. Use
-**Settings → Apps → Installed apps → Pirogue + Hogwatch** to uninstall.
+</div>
 
-**Linux x86-64.** Extract the suite tarball. In `pirogue-install`, run
-`sha256sum -c SHA256SUMS` and `./install.py` with Python 3.10 or newer.
-Use your normal account. The installer adds four links in `~/.local/bin`
-and six desktop launchers. If needed, run `export PATH="$HOME/.local/bin:$PATH"`
-in the shell. Run `./install.py --check` to verify the installation or
-`./install.py --uninstall` to remove it. The installed script is also available
-at `${XDG_DATA_HOME:-$HOME/.local/share}/pirogue-suite/current/install.py`.
-Reinstall from a newer package to switch the four programs together.
+Name a build, give it a color, and drag its tab to your second monitor while it runs. Open **Lanes** to see which session needs you. Search the worktree, read a diff or inspect disk usage without leaving the window.
 
-Neither installer edits shell profiles. Removal leaves personal settings,
-Hogwatch queue data and Pirogue recovery files in place.
+## First run
+
+**[Install for Windows, Linux or Mac](docs/START.md)** from a private CI build or compile the locked source. The Mac preview includes separate Apple Silicon and Intel builds. Pirogue leaves your default shell alone.
+
+With both commands on your path, try this from a project folder.
 
 ```sh
-pirogue                   # Workbench
-piro shell                # Interactive shell in the current terminal
-hogwatch                  # Desktop dashboard
-hogwatch-tui --agents     # Bounded, read-only agent report
+pirogue --title "Build" --tab-color 63B8A5
 ```
 
-## Portable first run
-
-On Windows, extract the ZIP, then double-click `pirogue.exe`. In an existing terminal you
-can also use the following commands from the extracted directory.
-
-```powershell
-.\pirogue.exe --version
-.\pirogue.exe --theme bayou
-.\piro.exe --help
-.\piro.exe shell
-```
-
-On Linux, extract the tarball and keep the executable permissions. The GUI needs a
-desktop with OpenGL and X11 or Wayland. The CLI and shell also work over SSH.
+At the Piro prompt, run these one at a time.
 
 ```sh
-./pirogue --theme bayou
-./piro --help
-./piro shell
+pwd
+piro find README . --limit 5
+pirogue --title "Review" --tab-color EFA55C
 ```
 
-Run `help` inside the shell. Try `ls`, `pwd`, `grep TODO .` or `disk . --top 10`.
-Use Tab for path completion and Ctrl+R to search up to 1,000 commands from
-this session. A leading space keeps a command out of Piro's history. Other
-programs and terminal scrollback can still retain the input.
-`cd -` returns to the previous folder. Ctrl+D or `exit` closes the shell.
+**Review** opens next to **Build**. Press **Ctrl+Shift+N** for another window, then drag the tab onto its tab strip. On a Mac, **⌘N** also opens a window. Right-click a tab to rename it, change its color or move it by name.
 
-The shell passes arguments directly to programs. It supports quotes, `|` pipelines and
-`&&` for success-dependent steps. Backslashes are literal. Double a quote inside a
-quoted argument to insert it. For example, `echo 'it''s ready' | cat -` prints one line.
-Use `piro shell -c "echo ready"` to run a command noninteractively. The language omits
-substitution, redirection, scripting and background job control. Select Command Prompt
-on Windows or Bash on Linux with `pirogue --profile system`. Use `-e PROGRAM [ARG...]`
-last to launch a specific program. Never pass untrusted input to `-c`.
+## Choose a command
 
-A pipeline reports its last program's status. A nonzero status stops the
-next `&&` step and appears in brackets at the prompt. Ctrl+C in the shell
-shows `[130]`. Programs that handle interrupts can return their own status.
-Windows maps the Ctrl+C exit status to 130 and other exit values outside
-0–255 to 255. On Linux
-a terminating signal maps to 128 plus its number.
-
-On Windows, `.\tool.v2` can launch `.\tool.v2.exe`. A batch file needs
-an explicit interpreter. For example, use `cmd /d /c npm --version` for a
-trusted npm shim. Command Prompt applies its own quoting and expansion rules.
-If Windows x64 only has the npm launcher for `codex`, Piro also checks for
-the native Codex executable in the adjacent platform package. It runs that
-executable directly. A native program already on PATH takes precedence.
-
-## Working in the desktop
-
-Window controls share the navigation bar. Drag the logo, title or empty space
-between navigation and Commands to move the window. Double-click there to
-maximize or restore. The page icons stay in the same positions when a narrow
-window shows the selected page in the title. Use `pirogue --native-frame`
-to let the system supply the title bar and borders instead.
-
-Use **+** beside the tabs to open a shell. Click **×** on a tab or middle-click
-the tab to request closing it. The upper-right **×** and Alt+F4 request
-closing the whole window. Pirogue lists live sessions on any page before
-disconnecting them. **Keep open** or Esc cancels. Wait for a running
-storage operation to finish before closing the app.
-
-Give important work a label, for example `pirogue --title "Nightly build"`
-or `pirogue --title "Build tests" -e cargo test`. Put `--title` before `-e`.
-The label appears on the first tab and in the system window switcher.
-The close dialog takes a snapshot of program names and process IDs when
-it opens. Shells can have work of their own, even if no child appears.
-Confirmation covers normal close requests in Pirogue. It cannot keep a job
-alive after a forced termination or protect sessions in other applications.
-
-| Shortcut | Action |
+| Run | Use it for |
 | --- | --- |
-| Ctrl+Shift+P | Search commands, themes and optional Hogwatch views |
-| Ctrl+Shift+1 through 5 | Terminal, Files, Search, Storage, Apps |
-| Ctrl+Shift+T / Ctrl+Shift+W | Open a tab or request to close the current tab |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next or previous tab |
-| Ctrl+Shift+D / Ctrl+Shift+E | Toggle side-by-side or stacked panes. Drag the divider to resize |
-| Ctrl+Shift+C | Copy the terminal selection |
-| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
-| Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
-| Ctrl+Shift+A | Select terminal contents including scrollback |
-| Shift+drag | Select text while a terminal application captures the mouse |
-| Shift+Page Up / Page Down | Scroll one page |
-| Ctrl+plus / minus / 0 | Increase, decrease or reset terminal text size |
-| Ctrl+L / Ctrl+R in Files | Edit the folder path or refresh |
-| F11 in a preview | Toggle the file list |
+| `pirogue` | Open the desktop or add a tab to the current workbench. |
+| `piro shell` | Run Piro in a terminal you already use. Type `help` to explore. |
+| `piro --help` | Find commands for search, storage, apps and automation. |
+| `pirogue --lanes` | Review saved workspaces and live sessions. |
+| `piro lane guide` | Print a handoff message for an agent in another terminal. |
 
-The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback per tab.
-Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
-workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
-The themes are `bayou`, `graphite`, `dusk`, `ember`, `oled` and `paper`.
+## Find your way around
 
-### Pasting a screenshot
-
-Copy a snip with **Win+Shift+S** on Windows or use the screenshot tool on
-your Linux desktop. Focus the intended terminal pane and press **Ctrl+V**.
-The toolbar and right-click **Paste** action work too. Pirogue leaves the
-clipboard alone and never submits a prompt.
-
-| Active program | What to expect |
+| I want to… | Start here |
 | --- | --- |
-| Piro, Command Prompt or Bash | A quoted temporary PNG path at the cursor. Click **Preview** to see the image in Files |
-| [Claude Code](https://code.claude.com/docs/en/interactive-mode) | The app receives Alt+V on Windows or Ctrl+V on Linux |
-| [Codex](https://learn.chatgpt.com/docs/image-inputs?surface=cli) or [agy](https://antigravity.google/docs/cheatsheet/) | The app receives Ctrl+V |
-| A Hogwatch monitoring tab | Paste is blocked to protect management shortcuts |
+| Resume an agent and keep its working directory | [Save a lane, verify the session and signal progress](docs/LANES.md) |
+| Paste a screenshot into Piro, Claude, Codex or agy | [Clipboard behavior and shortcuts](docs/SESSIONS.md) |
+| Split panes or move a shell between monitors | [Tabs, windows and close review](docs/SESSIONS.md) |
+| Try OLED pixel shifting or make one palette for both apps | [Theme guide and template](themes/README.md) |
+| Search files, preview media or compare app sizes | [Desktop and CLI reference](docs/REFERENCE.md) |
+| Review cache cleanup or restore a file | [Cleanup and recovery](docs/REFERENCE.md#cleanup-and-recovery) · [Safety model](SECURITY.md) |
 
-Check for an attachment in the agent before submitting. It reads the original
-clipboard and controls image support. For a wrapper, a remote session or a
-custom keymap, hold Shift if the app captures the mouse, then right-click
-and choose **Send image shortcut** or **Paste image as PNG path**. A remote
-program may lack access to the local clipboard or local files.
+**Running a long job?** Closing a live terminal can stop its processes. Pirogue asks before disconnecting. Keep unattended jobs in a supervisor your workflow trusts. Moving a tab within a workbench keeps the original process running.
 
-A shell tab keeps its temporary images until it closes normally, even after
-you dismiss the preview. A crash can leave `piro-clip-*.png` files in the
-system temporary directory. Limits are 36 megapixels, 16,384 pixels on either
-side and 32 temporary PNGs or 512 MiB per tab. Switching tabs or typing during
-a pending paste cancels it.
-
-To keep a copy, run `piro paste-image capture.png` or `paste-image capture.png`
-inside Piro. The destination must be new. This also works when a different
-terminal hosting `piro shell` intercepts Ctrl+V. On Linux, clipboard support
-requires X11 or a compatible Wayland data-control session.
-
-### Terminal text
-
-The desktop includes Hangul, Hebrew and Arabic fallback fonts. The primary
-terminal renders Hebrew and Arabic one word at a time, keeping arguments,
-punctuation and numbers in their original columns. Alternate screens and
-mouse-reporting programs control their own cell layout. Full paragraph
-bidirectional layout and joined color emoji are outside this preview.
-Selection and copying use the original terminal text. Chinese and Japanese
-coverage depends on system fonts. On minimal Ubuntu desktops, the
-`fonts-noto-cjk` package provides the Noto Sans CJK face Pirogue looks for
-at startup.
-
-```text
-pirogue --split vertical --cwd .
-pirogue --files --cwd .
-pirogue --open README.md
-pirogue --search --cwd . --query TODO
-pirogue --storage --cwd .
-pirogue --apps
-```
-
-### Files and previews
-
-- Read Markdown, source text, hex and text extracted from DOCX, DOCM, ODT, RTF and supported
-  Word 97 files. Office previews omit macros, embedded objects and page formatting.
-- View PDF pages with the built-in Rust renderer. A separate local process has memory
-  and time limits. Some fonts, encrypted documents or complex pages may be unavailable.
-- Inspect PNG, JPEG, WebP, GIF and BMP stills. Orbit OBJ, STL and supported embedded GLB
-  geometry by dragging. Shift+drag pans. The mesh viewer limits scenes to one million
-  triangles and does not fetch external assets.
-- Local video previews are silent. Decoding requires trusted FFmpeg 7+ and ffprobe
-  builds with the `fd` protocol. Put both tools in one folder and set
-  `PIROGUE_MEDIA_DIR` to its absolute path if necessary. Pirogue checks the Scoop
-  FFmpeg location and `C:\Program Files\ffmpeg\bin` on Windows or `/usr/bin` on Linux.
-  The preview scales for the viewport, up to 60 fps for HD and 30 fps for larger
-  frames. Actual throughput depends on codec, CPU, display and graphics driver.
-
-### Hogwatch integration
-
-The suite installer sets this up automatically. For a portable setup, extract
-a trusted Hogwatch build into
-`hogwatch/` beside Pirogue, put `hogwatch-tui` beside Pirogue, or set
-`PIROGUE_HOGWATCH_TUI` to its absolute executable path. Include the `.exe` suffix on
-Windows. Keep any paired Windows helper in the Hogwatch distribution layout.
-Pirogue deliberately avoids searching the folder being inspected for a monitor.
-
-Use the command palette or `pirogue --agent-view`, `--room`, `--hardware-view` or
-`--display-view`. These tabs run the real Hogwatch TUI. The queue is shared with other
-Hogwatch sessions using the same local configuration. Use F5 for agent tasks and
-Tab to focus the task list. F7 opens the Situation Room. F4 reviews sensor sources.
-Pasting and dropping files into dedicated monitor tabs is disabled because individual
-keys can trigger actions. Open a shell tab to run `hogwatch-tui --agent-guide`.
-
-## CLI for scripts
-
-Examples assume the binary is on PATH. Use its trusted absolute path in automation.
-Outputs can include private file names, snippets, package names and usage dates.
-
-```text
-piro grep "TODO" . -i --json
-piro grep 'error|warning' . -r --jsonl --threads 4
-piro find "README" . --limit 50
-piro disk . --logical --top 20 --json
-piro disk . --duplicates --min-kib 1024 --json
-piro apps --sort size --desc --top 30 --json
-piro apps editor --measure --sort gap --desc --json
-piro clean --json
-```
-
-**Search.** Literal matching is the default. Add `-r` for a regular expression, `-i`
-for case folding, `--hidden` to include hidden paths, or `--no-ignore` to bypass ignore
-rules. `--` ends option parsing. Each matching line produces a single hit with
-one-based line and byte column. The default cap is 1,000 hits and 128 MiB per file.
-`--limit` allows up to 50,000 hits and `--max-mib` changes the size cap. Lines over
-2 MiB may be skipped. Worker count is adjustable with `--threads 1` through
-`--threads 32`. A bounded result set can vary with parallel traversal order.
-
-Use `--json` to inspect hits and diagnostics together. `--jsonl` writes one object
-per hit after the scan. Search exit 0 indicates matches, 1 indicates no matches or
-a command failure, 2 indicates invalid input and 3 indicates scan errors. Capture
-stderr and check the error count, truncation and long-line totals before assuming
-a complete search.
-
-**Storage.** Use the treemap to drill into folders. Compare allocated and logical
-sizes, largest files, types and old files. Hard-link aliases are counted once.
-The default budget is four million entries. `--max-entries` adjusts it. Check
-`root.partial` and skipped counts in `piro.disk.v1`. Permissions, sparse files,
-shared blocks and live changes can make the totals differ from free-space deltas.
-Duplicate detection groups sizes, samples content and hashes candidates with BLAKE3
-before comparing bytes. A match never schedules removal.
-
-**Apps.** Search by display name, package, version or publisher. Use `--sort` with
-`name`, `publisher`, `size`, `disk`, `gap`, `first`, `updated` or `used`. Use
-`--measure` for a filesystem check where supported. Measuring many results can take
-time. `piro.apps.v1` keeps the reported size, measured data and difference separate.
-Shared files and packages with incomplete ownership records need individual review.
-The desktop identifies data sources. A dash means a date or size has no reliable
-local evidence. Pirogue displays timestamps in local time and explicitly marks
-any UTC fallback. Installer and package log dates keep the recorded calendar
-day. In JSON, date-only evidence carries `date_only: true` and encodes that
-day as midnight UTC. An update can change a registration date.
-
-Windows uses uninstall registrations, packaged apps, available installer events,
-UserAssist launch evidence and Steam records. Removal goes through a reviewed
-Windows Settings, Windows Installer or Steam action. Adding an app opens a Store
-search after confirmation. On Linux the inventory covers dpkg and Flatpak, with
-available usage history. The supported install and removal actions stage a command
-for review in the terminal. Check the package, scope and proposed changes before
-pressing Enter. No arbitrary uninstall string from package metadata is executed.
-
-## Cleanup and recovery
-
-1. Run `piro clean` to list recognized cache and temporary locations. Check the
-   actual path before choosing a folder number.
-2. `piro clean 1 --days 14 --json` is an example preview. The default minimum age is
-   14 days. A plan lists at most 512 individual files. Close applications that own
-   the files first. Old cache files can still be valuable.
-3. Only use `--review` interactively after inspecting the list and destination.
-   Recheck the paths and type the displayed confirmation code. A changed or
-   unsupported item can be skipped. Check the per-file outcome.
-4. Linux uses home Trash for owned files on the same filesystem. Windows requests
-   the Recycle Bin and can refuse locations without recycling support. Select
-   `--review --recovery` explicitly for same-volume Pirogue Recovery on Windows.
-   A failed recycle does not automatically switch destinations.
-
-On Windows the review checks for a disabled Recycle Bin on the selected drive.
-If disabled, the CLI explains the available alternative before asking for a
-code. In Storage choose **Pirogue Recovery** to review a separate move. A
-different drive from local app data cannot use that destination. The JSON
-plan includes `recycle_blocked` or `recovery_blocked` when a reason is known.
-Windows can still decline a move during the final checks.
-
-Moving files does not immediately free their space. Check the desktop Trash or
-Recycle Bin to restore them. For the separate Windows recovery area, run
-`piro recovery` and use `piro recovery --restore KEY` to restore one item.
-`piro recovery --purge KEY` is permanent and requires confirmation. The recovery
-area is under `%LOCALAPPDATA%\Pirogue\Recovery`. Keep backups and read
-[SECURITY.md](SECURITY.md) before trying cleanup on important data.
-
-## Build and test
-
-Use Rust 1.93 or newer and the locked dependency graph. Windows needs the x64 MSVC
-build tools and Windows SDK. Linux needs a C toolchain, pkg-config, OpenGL and the
-X11 or Wayland runtime libraries. Build the two tools together.
+## Build from source
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
 cargo build --locked --release --bins
-python3 tools/package.py
 ```
 
-The last command needs Python 3.10+ and either Visual Studio tools or GNU readelf.
-Use `py -3 tools/package.py` on Windows. It builds and checks the binaries and
-writes an archive and SHA-256 file to `dist/`. Only the two Pirogue programs,
-documentation and notices are included. Use `tools/bench.py PATH_TO_PIRO --compare`
-for a repeatable warm-cache synthetic benchmark with optional ripgrep comparison.
-Contributor checks are in `AGENTS.md` at the source repository root.
+Both programs land in `target/release`. [Build prerequisites](docs/START.md) cover all three platforms. The [contributor guide](AGENTS.md) explains the module boundaries, safety checks and optional live terminal tests.

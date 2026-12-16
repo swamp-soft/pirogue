@@ -26,7 +26,7 @@ cannot verify who produced the download.
 
 Preview only files you are comfortable processing locally. File size, parser and
 rendering limits reduce resource use. A PDF worker runs under a Windows Job
-Object or Linux resource limits. Those limits constrain resource consumption
+Object or Unix resource limits. Those limits constrain resource consumption
 and do not provide a privilege boundary. Other formats may be parsed in the
 application process. The application does not need an Office installation or
 execute document macros.
@@ -48,11 +48,27 @@ temporary directory or untrusted checkout.
 - Windows recycling can be refused. Separate Pirogue Recovery is local,
   same-volume storage and is not a backup. Restore requires an available
   original destination. Purging a saved copy permanently removes it. On
-  Linux use the desktop Trash to manage the moved files.
+  Linux or macOS use the desktop Trash to manage the moved files.
 - Package history is evidence with gaps. Never infer that an application is
   safe to remove solely from an unknown launch date or its reported size.
   Confirm the publisher, package, scope and dependency changes in the platform
   tool. System packages can affect other users.
+
+## Windows and agent lanes
+
+The desktop accepts a bounded set of launch options over a local socket. The
+host and launcher check the operating system's peer identity. A terminal's
+routing hint cannot authorize a request. User-supplied programs, argument
+lists, environment overrides, paste events and worker protocols stay outside
+the launch protocol. Use `--standalone` for a separate host. A PTY moves
+between windows in one process and its contents never cross the launch socket.
+
+Local lane definitions contain working directories and optional exact resume
+IDs. Treat them like shell history. Keep them out of repositories and bug
+reports. They are stored in the current user's profile without application-level
+encryption. Labels and workspace names still appear in status reports. A local
+signal indicates what a cooperating process reported. Never use it as proof
+of job completion, ownership or available capacity.
 
 ## Reporting a problem
 

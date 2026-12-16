@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.2.0 · Private preview
+
+- **Tabs and windows.** Launching `pirogue` opens a tab in the current workbench. Drag a live tab across windows, tear it off, or use **Move tab**. Use `--new-window` to open another target.
+- **Agent lanes.** Save a client, working folder, exact resume ID, color and advisory budget. Review the launch, track signals and read process-tree measurements from a compatible Hogwatch installation.
+- **Themes.** Bayou remains the Pirogue default. Seven shared themes, a common template and OLED pixel shifting work across both apps.
+- **Mac preview.** Native desktop and CLI builds for Apple Silicon and Intel include Zsh, bundle inventory and system Trash support.
+- **Verification.** Private CI builds native archives with checksums. New tests exercise cross-window session continuity, local launch routing, saved lane edits and progress signals.
+
+## 0.1.3
+
+- Added named sessions, screenshot paste and confirmation before disconnecting live terminals.
+
+## 0.1.2
+
+- Integrated window controls with the desktop navigation and terminal tabs.
+
+## 0.1.1
+
+- Improved shell exit codes, Ctrl+C, command palette stability, text rendering and recycling diagnostics.
+
+## 0.1.0
+
+- Introduced the desktop terminal, Piro shell, Files, Search, Storage and Apps.
