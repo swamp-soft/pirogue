@@ -163,3 +163,76 @@ fn narrow_prompt_stays_on_one_line_and_keeps_the_actual_directory() {
     term.type_bytes(b"exit\r".to_vec());
     wait(&mut term, Terminal::exited, "shell exit");
 }
+
+#[test]
+fn shell_displays_failure_and_excludes_private_history_in_a_real_terminal() {
+    pirogue::initialize_process().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let mut term = Terminal::start(
+        Path::new(env!("CARGO_BIN_EXE_piro")),
+        vec!["shell".into()],
+        dir.path(),
+        Size::new(144, 25, 9, 18),
+        Palette::new([0; 16], 0xffffff, 0, 0xffffff),
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |t| t.display.text().contains(" >"),
+        "first prompt",
+    );
+    #[cfg(windows)]
+    let (failure, marker) = ("cmd /d /c 'exit -1073741819'", "[255] >");
+    #[cfg(unix)]
+    let (failure, marker) = ("sh -c 'kill -INT $$'", "[130] >");
+    term.type_bytes(format!("{failure} && echo CONTINUED\r").into_bytes());
+    wait(
+        &mut term,
+        |t| t.display.text().contains(marker),
+        "failed program marker",
+    );
+    assert!(!term.display.text().lines().any(|l| l.trim() == "CONTINUED"));
+    term.type_bytes(b"echo kept-command\r".to_vec());
+    wait(
+        &mut term,
+        |t| t.display.text().lines().any(|l| l.trim() == "kept-command"),
+        "public command",
+    );
+    term.type_bytes(b" echo private-command\r".to_vec());
+    wait(
+        &mut term,
+        |t| {
+            t.display
+                .text()
+                .lines()
+                .any(|l| l.trim() == "private-command")
+        },
+        "private command",
+    );
+    // Up and Enter must recall the previous public command.
+    term.type_bytes(b"\x1b[A\r".to_vec());
+    wait(
+        &mut term,
+        |t| {
+            t.display
+                .text()
+                .lines()
+                .filter(|l| l.trim() == "kept-command")
+                .count()
+                == 2
+        },
+        "history recall",
+    );
+    assert_eq!(
+        term.display
+            .text()
+            .lines()
+            .filter(|l| l.trim() == "private-command")
+            .count(),
+        1
+    );
+    term.type_bytes(b"exit\r".to_vec());
+    wait(&mut term, Terminal::exited, "shell exit");
+}

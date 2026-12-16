@@ -41,6 +41,37 @@ pub struct Program {
 pub struct Evidence {
     pub unix: i64,
     pub source: &'static str,
+    /// Calendar records use midnight UTC as a sortable encoding only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub date_only: bool,
+}
+
+impl Evidence {
+    fn instant(unix: i64, source: &'static str) -> Self {
+        Self {
+            unix,
+            source,
+            date_only: false,
+        }
+    }
+
+    fn calendar(unix: i64, source: &'static str) -> Self {
+        Self {
+            unix,
+            source,
+            date_only: true,
+        }
+    }
+
+    pub fn display_date(&self) -> String {
+        if self.date_only {
+            time::OffsetDateTime::from_unix_timestamp(self.unix)
+                .map(|dt| dt.date().to_string())
+                .unwrap_or_else(|_| "—".into())
+        } else {
+            crate::files::date(self.unix)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -253,10 +284,7 @@ mod tests {
     fn unknown_dates_stay_last_and_measurements_have_a_scope() {
         let mut app = Program {
             reported: Some(1024),
-            last_used: Some(Evidence {
-                unix: 100,
-                source: "fixture",
-            }),
+            last_used: Some(Evidence::instant(100, "fixture")),
             measured: Some(Measurement {
                 logical: 740,
                 allocated: 4096,
@@ -276,5 +304,21 @@ mod tests {
         app.measured.as_mut().unwrap().partial = false;
         assert_eq!(app.size(), Some(4096));
         assert!(at_midnight("2025-02-29").is_none());
+    }
+
+    #[test]
+    fn calendar_evidence_does_not_move_to_the_previous_evening() {
+        let unix = at_midnight("2024-02-29").unwrap();
+        let day = Evidence::calendar(unix, "installer");
+        let instant = Evidence::instant(unix, "event");
+        assert_eq!(day.display_date(), "2024-02-29");
+        assert_eq!(instant.display_date(), crate::files::date(unix));
+        assert_eq!(serde_json::to_value(day).unwrap()["date_only"], true);
+        assert!(
+            serde_json::to_value(instant)
+                .unwrap()
+                .get("date_only")
+                .is_none()
+        );
     }
 }

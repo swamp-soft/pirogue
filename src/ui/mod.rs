@@ -68,7 +68,8 @@ enum Intent {
     Page(Page),
     Theme(Theme),
 }
-enum Overlay {
+#[derive(Clone, Copy)]
+pub(crate) enum Overlay {
     Theme,
     Commands,
 }
@@ -84,10 +85,7 @@ pub struct Workbench {
     terminals: term::Tabs,
     root: PathBuf,
     pending_file: Option<PathBuf>,
-    overlay: Option<Overlay>,
-    filter: String,
-    highlight: usize,
-    reset_palette: bool,
+    overlay: Option<palette::Palette>,
     capture: Option<Capture>,
 }
 
@@ -112,10 +110,7 @@ impl Workbench {
             terminals: term::Tabs::new(ctx, opts.profile),
             root: opts.root,
             pending_file: opts.file,
-            overlay: None,
-            filter: String::new(),
-            highlight: 0,
-            reset_palette: false,
+            overlay: opts.qa_overlay.map(palette::Palette::new),
             capture: opts.shot.map(Capture::new),
         };
         if app.page == Page::Terminal {
@@ -250,8 +245,7 @@ impl Workbench {
                 .on_hover_text("Themes")
                 .clicked()
                 {
-                    self.reset_palette = true;
-                    self.overlay = Some(Overlay::Theme);
+                    self.overlay = Some(palette::Palette::new(Overlay::Theme));
                 }
                 if w::action(
                     ui,
@@ -263,9 +257,7 @@ impl Workbench {
                 .on_hover_text("Command palette    Ctrl+Shift+P")
                 .clicked()
                 {
-                    self.filter.clear();
-                    self.reset_palette = true;
-                    self.overlay = Some(Overlay::Commands);
+                    self.overlay = Some(palette::Palette::new(Overlay::Commands));
                 }
             });
         });
@@ -348,9 +340,7 @@ impl eframe::App for Workbench {
             ctx.input_mut(|i| {
                 let mods = Modifiers::CTRL | Modifiers::SHIFT;
                 if i.consume_key(mods, Key::P) {
-                    self.filter.clear();
-                    self.reset_palette = true;
-                    self.overlay = Some(Overlay::Commands);
+                    self.overlay = Some(palette::Palette::new(Overlay::Commands));
                 }
                 for (k, page) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
                     .into_iter()
@@ -409,7 +399,11 @@ impl eframe::App for Workbench {
                 ),
                 Page::Search => self.find.show(ui, p, &mut intent, self.overlay.is_none()),
             });
-        self.overlay(ctx, p, &mut intent);
+        if let Some(overlay) = &mut self.overlay
+            && overlay.show(ctx, self.theme, &mut intent)
+        {
+            self.overlay = None;
+        }
         if let Some(event) = intent {
             self.accept(ctx, event);
         }

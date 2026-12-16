@@ -147,6 +147,12 @@ pub struct Plan {
     pub rejected: Vec<String>,
     pub allocated: u64,
     pub logical: u64,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recycle_blocked: Option<&'static str>,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_blocked: Option<&'static str>,
     #[serde(skip)]
     token: String,
 }
@@ -170,6 +176,10 @@ impl Plan {
     pub fn recycle(self, confirmation: &str) -> io::Result<Outcome> {
         if self.items.is_empty() || confirmation != self.token {
             return Err(invalid("Confirmation mismatch"));
+        }
+        #[cfg(windows)]
+        if let Some(reason) = self.recycle_blocked {
+            return Ok(self.apply(|_, _| Err(invalid(reason))));
         }
         Ok(self.apply(platform::recycle))
     }
@@ -214,6 +224,10 @@ impl Scan {
             rejected: Vec::new(),
             allocated: 0,
             logical: 0,
+            #[cfg(windows)]
+            recycle_blocked: platform::recycle_blocked(&self.root),
+            #[cfg(windows)]
+            recovery_blocked: recovery::blocked(self.volume),
             token: String::new(),
         };
         for &id in ids {

@@ -180,14 +180,12 @@ fn parse(
         app.name = name.into();
         app.package = format!("{name}:{arch}");
         if let Some(log) = logs.get(&app.package) {
-            app.first_install = log.first.map(|unix| Evidence {
-                unix,
-                source: "Earliest retained dpkg install",
-            });
-            app.updated = log.update.map(|unix| Evidence {
-                unix,
-                source: "Last dpkg install or upgrade log",
-            });
+            app.first_install = log
+                .first
+                .map(|unix| Evidence::calendar(unix, "Earliest retained dpkg install"));
+            app.updated = log
+                .update
+                .map(|unix| Evidence::calendar(unix, "Last dpkg install or upgrade log"));
         }
         if app.updated.is_none()
             && let Some(path) = manifest(&app.package)
@@ -195,10 +193,10 @@ fn parse(
             && m.is_file()
             && let Some(unix) = m.modified().ok().and_then(epoch)
         {
-            app.updated = Some(Evidence {
+            app.updated = Some(Evidence::instant(
                 unix,
-                source: "Package file-list timestamp, approximate",
-            });
+                "Package file-list timestamp, approximate",
+            ));
         }
         app.action = if protected {
             Action::Protected
@@ -323,10 +321,7 @@ fn last_usage(out: &mut Inventory, ctl: &Control) {
                 })
                 .max()
         };
-        app.last_used = when.map(|unix| Evidence {
-            unix,
-            source: "GNOME Shell last seen",
-        });
+        app.last_used = when.map(|unix| Evidence::instant(unix, "GNOME Shell last seen"));
     }
 }
 

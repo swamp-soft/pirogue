@@ -1,4 +1,5 @@
 """Assemble dependency and embedded asset notices from the locked Cargo graph."""
+import hashlib
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -8,6 +9,11 @@ FONTS = {
     "Hack-Regular.ttf": ("Hack-Regular.txt", "Source Foundry Authors and Bitstream, Inc."),
     "NotoEmoji-Regular.ttf": ("OFL.txt", "Copyright 2013 Google Inc. All Rights Reserved."),
     "Ubuntu-Light.ttf": ("UFL.txt", "Copyright 2011 Canonical Ltd."),
+}
+FALLBACK_FONTS = {
+    "NanumSquareR.ttf": "5a51deae5237435d9a0bc0cc6cc30619a914b29801f895698cfdacadcad06e94",
+    "NotoSansArabic-Regular.ttf": "504d7407d86875acf7d04dfaa0fd7524d0b8797723bc4aa18022f29db25b0b6e",
+    "NotoSansHebrew-Regular.ttf": "436900d5ad77d33e4234247f3076eaecd25b92b9bea0519514f684140e3566a7",
 }
 ASSETS = {
     "hayro-cmap": "assets/LICENSE.txt",
@@ -30,6 +36,12 @@ def notices(meta, target):
                       key=lambda p: (p["name"], p["version"]))
     folders = {p["name"]: Path(p["manifest_path"]).parent for p in packages}
     sections = [f"Pirogue third-party notices for {target}", "Bundled font and PDF resources"]
+    local_fonts = Path(__file__).resolve().parents[1] / "resources/fonts"
+    actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in local_fonts.glob("*.ttf")}
+    if actual != FALLBACK_FONTS:
+        raise ValueError("Review the fallback font inventory, hashes and notices")
+    sections.append(read(local_fonts / "LICENSE.txt"))
     font_dir = folders["epaint_default_fonts"] / "fonts"
     if {path.name for path in font_dir.glob("*.ttf")} != FONTS.keys():
         raise ValueError("Review the embedded font inventory")

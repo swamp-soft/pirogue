@@ -13,7 +13,7 @@ use super::{
 use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, RichText, Ui, pos2, vec2};
 use pirogue::{
     apps::{self, Filter, Inventory, Measurement, Program, Sort},
-    files::{bytes, clean, date, label},
+    files::{bytes, clean, counted, label},
     job::Job,
 };
 use std::collections::VecDeque;
@@ -171,9 +171,9 @@ impl Apps {
             .filter(|p| p.measured.is_some())
             .count();
         format!(
-            "{} of {} apps   ·   {measured} measured",
+            "{} of {}   ·   {measured} measured",
             self.ids.len(),
-            self.words.len()
+            counted(self.words.len(), "app", "apps")
         )
     }
     pub fn modal(&self) -> bool {

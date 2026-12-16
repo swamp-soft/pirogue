@@ -2,7 +2,7 @@
 //! macros, active HTML or extraction to disk.
 mod legacy;
 use crate::{
-    files::{invalid, read_limited, unsafe_char},
+    files::{invalid, read_limited, unsafe_text_char},
     job::Control,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -102,7 +102,7 @@ impl Builder {
         let run = self.row.content.last_mut().expect("active span");
         run.text.extend(
             s.chars()
-                .filter(|&c| !unsafe_char(c) || matches!(c, '\t' | '\n')),
+                .filter(|&c| !unsafe_text_char(c) || matches!(c, '\t' | '\n')),
         );
         Ok(())
     }

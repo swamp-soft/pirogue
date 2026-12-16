@@ -101,10 +101,7 @@ fn store_packages(
             .InstalledDate()
             .ok()
             .and_then(|d| filetime(d.UniversalTime))
-            .map(|unix| Evidence {
-                unix,
-                source: "Package install or update",
-            });
+            .map(|unix| Evidence::instant(unix, "Package install or update"));
         if display_name.is_empty() {
             continue;
         }
@@ -118,9 +115,11 @@ fn store_packages(
                     .to_string(),
             ),
             source: "MSIX",
-            first_install: installs.get(&family.to_lowercase()).map(|&unix| Evidence {
-                unix,
-                source: "Earliest retained Store add for this user and package family",
+            first_install: installs.get(&family.to_lowercase()).map(|&unix| {
+                Evidence::instant(
+                    unix,
+                    "Earliest retained Store add for this user and package family",
+                )
             }),
             updated,
             last_used: usage.lookup(location.as_deref(), None, Some(&family)),

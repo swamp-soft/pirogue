@@ -6,7 +6,7 @@ use crate::ui::{
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use pirogue::{
     disk::Metric,
-    files::{bytes, date, label},
+    files::{bytes, counted, date, label},
 };
 
 impl Storage {
@@ -212,7 +212,7 @@ impl Storage {
                     let text = if is_dup {
                         format!("#{}", group + 1)
                     } else if dir {
-                        format!("{} files", node.files)
+                        counted(node.files, "file", "files")
                     } else {
                         date(node.modified())
                     };

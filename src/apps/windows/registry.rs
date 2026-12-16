@@ -96,10 +96,7 @@ fn date(value: &str) -> Option<Evidence> {
     let unix =
         crate::apps::at_midnight(&format!("{}-{}-{}", &value[..4], &value[4..6], &value[6..]))?;
     (unix > 0 && unix < time::OffsetDateTime::now_utc().unix_timestamp() + 86400).then_some(
-        Evidence {
-            unix,
-            source: "Installer date, possibly a repair or update",
-        },
+        Evidence::calendar(unix, "Installer date, possibly a repair or update"),
     )
 }
 
@@ -138,9 +135,11 @@ fn record(
                 .copied()
         })
         .flatten()
-        .map(|unix| Evidence {
-            unix,
-            source: "Earliest retained successful MSI event matching name and publisher",
+        .map(|unix| {
+            Evidence::instant(
+                unix,
+                "Earliest retained successful MSI event matching name and publisher",
+            )
         });
     let updated = key.text("InstallDate").and_then(|d| date(&d));
     let last_used = usage.lookup(location.as_deref(), icon.as_deref(), None);

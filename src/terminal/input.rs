@@ -135,7 +135,7 @@ pub fn prepare_paste(text: &str) -> io::Result<(String, bool)> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     if text
         .chars()
-        .any(|c| !matches!(c, '\n' | '\t') && unsafe_char(c))
+        .any(|c| !matches!(c, '\n' | '\t') && crate::files::unsafe_text_char(c))
     {
         return Err(invalid(
             "Paste contains escape, control or direction characters",
@@ -209,6 +209,14 @@ mod tests {
         assert!(mouse(m, 0, false, 0, 0, Modifiers::SHIFT).is_none());
         assert!(mouse(m, 35, false, 0, 0, NONE).is_none());
         assert!(mouse(TermMode::MOUSE_REPORT_CLICK, 0, false, 223, 0, NONE).is_none());
+    }
+    #[test]
+    fn paste_preserves_joiners_but_filters_direction_and_escape_characters() {
+        let text = "👨‍👩‍👧‍👦 می\u{200c}خواهم";
+        assert_eq!(prepare_paste(text).unwrap(), (text.into(), false));
+        for invalid in ["\x1b", "\u{200b}", "\u{2069}", "\u{202e}"] {
+            assert!(prepare_paste(invalid).is_err());
+        }
     }
     #[test]
     fn bracketed_paste_cannot_be_terminated_by_payload() {

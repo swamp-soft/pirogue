@@ -20,6 +20,21 @@ pub fn location() -> io::Result<PathBuf> {
     Ok(base.canonicalize()?.join("Pirogue").join("Recovery"))
 }
 
+/// Check the existing local application data directory without creating a
+/// recovery store in a preview. The move still rechecks both handles.
+pub(super) fn blocked(volume: u64) -> Option<&'static str> {
+    let base_volume = location()
+        .ok()
+        .and_then(|root| native::root(root.parent()?.parent()?).ok().map(|(v, _)| v));
+    match base_volume {
+        None => Some("Pirogue Recovery needs an accessible local application data folder."),
+        Some(other) if other != volume => {
+            Some("Pirogue Recovery requires files on the same drive as local application data.")
+        }
+        Some(_) => None,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -317,12 +332,25 @@ fn restore_in(root: &Path, key: &str) -> io::Result<()> {
 }
 
 impl Plan {
+    /// Preview only. An unblocked destination still requires the ordinary
+    /// confirmation and a final check on the worker thread.
+    pub fn destination_blocked(&self, recovery: bool) -> Option<&'static str> {
+        if recovery {
+            self.recovery_blocked
+        } else {
+            self.recycle_blocked
+        }
+    }
+
     pub fn recovery_token(&self) -> String {
         self.token.replacen("TRASH ", "STORE ", 1)
     }
     pub fn store(self, confirmation: &str) -> io::Result<Outcome> {
         if self.items.is_empty() || self.recovery_token() != confirmation {
             return Err(invalid("Recovery confirmation mismatch"));
+        }
+        if let Some(reason) = self.recovery_blocked {
+            return Err(invalid(reason));
         }
         let root = location()?;
         ensure_dir(root.parent().ok_or_else(|| invalid("No app folder"))?)?;

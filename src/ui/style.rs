@@ -234,60 +234,86 @@ pub fn fonts(ctx: &Context) {
         "/usr/share/fonts/truetype/liberation2",
         "/usr/share/fonts/truetype/noto",
         "/usr/share/fonts/opentype/noto",
+        "/usr/share/fonts/truetype/noto-cjk",
+        "/usr/share/fonts/noto-cjk",
+        "/usr/share/fonts/noto",
+        "/usr/share/fonts/dejavu-sans-fonts",
+        "/usr/share/fonts/dejavu-sans-mono-fonts",
     ]
     .into_iter()
     .map(Into::into)
     .collect();
-    let mut load = |name: &str, files: &[&str]| -> Option<String> {
-        let data = files.iter().find_map(|name| {
-            roots.iter().find_map(|dir| {
+    // Cache by file so two families can share a face without another
+    // file read or atlas entry. Only fixed, system-managed paths are used.
+    let mut load = |files: &[&str]| -> Option<String> {
+        files.iter().find_map(|&name| {
+            if defs.font_data.contains_key(name) {
+                return Some(name.into());
+            }
+            let data = roots.iter().find_map(|dir| {
                 let file = pirogue::files::regular(&dir.join(name)).ok()?;
                 pirogue::files::read_limited(file, 32 * 1024 * 1024).ok()
-            })
-        })?;
-        defs.font_data.insert(
-            name.to_string(),
-            std::sync::Arc::new(FontData::from_owned(data)),
-        );
-        Some(name.into())
+            })?;
+            defs.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(FontData::from_owned(data)),
+            );
+            Some(name.into())
+        })
     };
-    let body = load(
-        "body",
-        &[
-            "Inter-Regular.ttf",
-            "segoeui.ttf",
-            "DejaVuSans.ttf",
-            "LiberationSans-Regular.ttf",
-        ],
-    );
-    let head = load(
-        "head",
-        &[
-            "Inter-SemiBold.ttf",
-            "seguisb.ttf",
-            "DejaVuSans-Bold.ttf",
-            "LiberationSans-Bold.ttf",
-        ],
-    );
-    let fixed = load(
-        "fixed",
-        &[
-            "CascadiaMono.ttf",
-            "consola.ttf",
-            "DejaVuSansMono.ttf",
-            "LiberationMono-Regular.ttf",
-        ],
-    );
-    let heavy = load(
-        "heavy",
-        &[
-            "consolab.ttf",
-            "DejaVuSansMono-Bold.ttf",
-            "LiberationMono-Bold.ttf",
-        ],
-    );
-    let symbols = load("symbols", &["seguisym.ttf", "NotoSansSymbols2-Regular.ttf"]);
-    let cjk = load("cjk", &["msyh.ttc", "NotoSansCJK-Regular.ttc"]);
+    let body = load(&[
+        "Inter-Regular.ttf",
+        "segoeui.ttf",
+        "DejaVuSans.ttf",
+        "LiberationSans-Regular.ttf",
+    ]);
+    let head = load(&[
+        "Inter-SemiBold.ttf",
+        "seguisb.ttf",
+        "DejaVuSans-Bold.ttf",
+        "LiberationSans-Bold.ttf",
+    ]);
+    let fixed = load(&[
+        // Prefer a matched pair. A variable Cascadia file exposes
+        // only its default weight to this renderer.
+        "consola.ttf",
+        "CascadiaMono.ttf",
+        "DejaVuSansMono.ttf",
+        "LiberationMono-Regular.ttf",
+    ]);
+    let heavy = load(&[
+        "consolab.ttf",
+        "DejaVuSansMono-Bold.ttf",
+        "LiberationMono-Bold.ttf",
+    ]);
+    let symbols = load(&["seguisym.ttf", "NotoSansSymbols2-Regular.ttf"]);
+    let cjk = load(&[
+        "msyh.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSansCJKkr-Regular.otf",
+    ]);
+    // Keep these small fallback faces in the desktop executable. A minimal
+    // Linux install may have no Hangul, Arabic or Hebrew fonts at all.
+    let fallbacks: [(&str, &'static [u8]); 3] = [
+        (
+            "hangul",
+            include_bytes!("../../resources/fonts/NanumSquareR.ttf"),
+        ),
+        (
+            "arabic",
+            include_bytes!("../../resources/fonts/NotoSansArabic-Regular.ttf"),
+        ),
+        (
+            "hebrew",
+            include_bytes!("../../resources/fonts/NotoSansHebrew-Regular.ttf"),
+        ),
+    ];
+    for (name, data) in fallbacks {
+        defs.font_data.insert(
+            name.into(),
+            std::sync::Arc::new(FontData::from_static(data)),
+        );
+    }
     for (family, font) in [(&sans, body), (&mono, fixed)] {
         let list = defs.families.get_mut(family).unwrap();
         if let Some(font) = font {
@@ -295,6 +321,7 @@ pub fn fonts(ctx: &Context) {
         }
         list.extend(symbols.clone());
         list.extend(cjk.clone());
+        list.extend(fallbacks.map(|(name, _)| name.to_owned()));
     }
     for (family, base, face) in [(display, &sans, head), (bold, &mono, heavy)] {
         let mut names = defs.families[base].clone();

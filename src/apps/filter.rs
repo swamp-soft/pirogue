@@ -112,10 +112,7 @@ mod tests {
         let now = 1_800_000_000;
         assert!(Filter::Unknown.matches(&a, now));
         assert!(!Filter::Old.matches(&a, now));
-        let mut event = Evidence {
-            unix: now - 90 * 86400,
-            source: "test",
-        };
+        let mut event = Evidence::instant(now - 90 * 86400, "test");
         a.last_used = Some(event.clone());
         assert!(Filter::Old.matches(&a, now));
         assert!(!Filter::Unknown.matches(&a, now));

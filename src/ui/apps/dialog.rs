@@ -118,7 +118,7 @@ fn coverage(ui: &mut Ui, p: Paint, data: &Inventory) {
     w::caption(
         ui,
         p,
-        "Dates use UTC. Shared directories can appear in several results. Actual space recovered after removal can differ from the measured amount.",
+        "Dates use local time. Installer calendar dates keep the recorded day. Shared directories can appear in several results. Actual space recovered after removal can differ from the measured amount.",
     );
 }
 

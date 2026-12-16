@@ -13,7 +13,8 @@ cannot verify who produced the download.
   invoking `piro` programmatically. Never interpolate search hits, filenames,
   package names or agent tasks into a script.
 - The default shell keeps history in process memory for the current session.
-  A program launched in it may keep its own history or logs.
+  A leading space skips Piro's history. Terminal scrollback, process arguments
+  and a program's own history or logs can still contain that command.
 - OSC 52 clipboard access is disabled. Pasting multiple lines requires review.
   A program can still interpret any individual key, pasted character or mouse
   gesture as an action. Pasting is disabled in dedicated Hogwatch tabs.

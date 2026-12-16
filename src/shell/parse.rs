@@ -55,7 +55,7 @@ impl Lexer {
         }
         let mut chars = line.char_indices().peekable();
         while let Some((i, c)) = chars.next() {
-            if unsafe_char(c) && c != '\t' {
+            if crate::files::unsafe_text_char(c) && c != '\t' {
                 return Err(invalid(
                     "A command must be a single line without control characters",
                 ));

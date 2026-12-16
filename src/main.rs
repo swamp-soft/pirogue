@@ -4,8 +4,9 @@ mod ui;
 use eframe::egui;
 use pirogue::files::{home, invalid};
 use pirogue::terminal::Profile;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use ui::{Page, style::Theme};
 
 pub struct Options {
@@ -19,6 +20,7 @@ pub struct Options {
     file: Option<PathBuf>,
     query: String,
     shot: Option<PathBuf>,
+    qa_overlay: Option<ui::Overlay>,
     size: [f32; 2],
 }
 
@@ -35,6 +37,7 @@ fn parse() -> io::Result<Options> {
         file: None,
         query: String::new(),
         shot: None,
+        qa_overlay: None,
         size: [1360., 850.],
     };
     while let Some(arg) = args.next() {
@@ -102,6 +105,13 @@ fn parse() -> io::Result<Options> {
                     .ok_or_else(|| invalid("Unknown theme"))?;
             }
             "--qa-shot" => options.shot = Some(PathBuf::from(next()?)),
+            "--qa-overlay" => {
+                options.qa_overlay = Some(match next()?.to_str() {
+                    Some("commands") => ui::Overlay::Commands,
+                    Some("themes") => ui::Overlay::Theme,
+                    _ => return Err(invalid("Expected --qa-overlay commands or themes")),
+                });
+            }
             "--size" => {
                 let v = next()?;
                 let (width, height) = v
@@ -120,6 +130,9 @@ fn parse() -> io::Result<Options> {
             _ => return Err(invalid(format!("Unknown option: {flag}"))),
         }
     }
+    if options.qa_overlay.is_some() && options.shot.is_none() {
+        return Err(invalid("--qa-overlay requires --qa-shot"));
+    }
     if options.monitor.is_some() && (options.command.is_some() || options.page != Page::Terminal) {
         return Err(invalid("Choose one startup view or command"));
     }
@@ -129,26 +142,103 @@ fn parse() -> io::Result<Options> {
     Ok(options)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    pirogue::initialize_process()?;
-    if pirogue::preview::pdf_worker()? {
+fn main() -> ExitCode {
+    // The PDF worker has a binary protocol and no interactive fallback.
+    let worker = std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--pdf-worker");
+    match pirogue::initialize_process().and_then(|()| start(worker)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) if worker => ExitCode::FAILURE,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            let usage = e.kind() == io::ErrorKind::InvalidInput;
+            let mut message = pirogue::files::clean(&e.to_string());
+            if message.len() > 1024 {
+                message.truncate(message.floor_char_boundary(1024));
+                message.push('…');
+            }
+            let hint = if usage {
+                "\nRun pirogue --help for usage."
+            } else {
+                ""
+            };
+            let _ = report(&format!("pirogue: {message}{hint}"), true);
+            ExitCode::from(if usage { 2 } else { 1 })
+        }
+    }
+}
+
+fn report(message: &str, error: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    if !console_available(error) {
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MessageBoxW},
+            core::{HSTRING, w},
+        };
+        // An Explorer launch has no console. Automated QA must never wait
+        // for a user to dismiss a dialog.
+        if !std::env::args_os().any(|a| a == "--qa-shot") {
+            let icon = if error {
+                MB_ICONERROR
+            } else {
+                MB_ICONINFORMATION
+            };
+            // SAFETY: no owner handle. Both strings are NUL-terminated and
+            // remain live through the synchronous call.
+            unsafe { MessageBoxW(None, &HSTRING::from(message), w!("Pirogue"), icon) };
+        }
         return Ok(());
+    }
+    if error {
+        writeln!(io::stderr().lock(), "{message}")
+    } else {
+        writeln!(io::stdout().lock(), "{message}")
+    }
+}
+
+/// A GUI-subsystem executable does not inherit the parent's console by
+/// default. Respect an explicitly redirected handle (including NUL) first.
+/// Attach only for text output so normal launches remain console-free.
+#[cfg(windows)]
+fn console_available(error: bool) -> bool {
+    use windows::Win32::{
+        Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType},
+        System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        },
+    };
+    let stream = if error {
+        STD_ERROR_HANDLE
+    } else {
+        STD_OUTPUT_HANDLE
+    };
+    // SAFETY: standard handles are borrowed for the file-type query only.
+    // No handle is closed. AttachConsole uses a constant process selector.
+    unsafe {
+        GetStdHandle(stream).is_ok_and(|h| !h.is_invalid() && GetFileType(h) != FILE_TYPE_UNKNOWN)
+            || AttachConsole(ATTACH_PARENT_PROCESS).is_ok()
+    }
+}
+
+fn start(worker: bool) -> io::Result<()> {
+    if worker {
+        return pirogue::preview::pdf_worker().map(|_| ());
     }
     if let Some(flag) = std::env::args_os().nth(1) {
         if flag == "--version" || flag == "-V" {
-            println!("pirogue {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            return report(concat!("pirogue ", env!("CARGO_PKG_VERSION")), false);
         }
         if flag == "--help" || flag == "-h" {
-            println!(
+            return report(
                 "pirogue [--cwd DIR] [--size WIDTHxHEIGHT] [--theme THEME]
   --profile piro|system   --split vertical|horizontal   -e PROGRAM [ARG...]
   --files   --open FILE   --search   --storage   --apps   --query TERMS
   --room   --agent-view   --hardware-view   --display-view   (Hogwatch)
   Themes    bayou, graphite, dusk, ember, oled, paper
-  Ctrl+Shift+P opens commands. Use piro --help for CLI tools."
+  Ctrl+Shift+P opens commands. Use piro --help for CLI tools.",
+                false,
             );
-            return Ok(());
         }
     }
     let options = parse()?;
@@ -175,6 +265,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         title,
         native,
         Box::new(move |cc| Ok(Box::new(ui::Workbench::new(cc, options)))),
-    )?;
-    Ok(())
+    )
+    .map_err(|e| io::Error::other(e.to_string()))
 }

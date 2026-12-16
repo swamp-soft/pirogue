@@ -144,7 +144,7 @@ impl Apps {
                             ui,
                             p,
                             key,
-                            evidence.as_ref().map(|v| date(v.unix)),
+                            evidence.as_ref().map(|v| v.display_date()),
                             evidence.as_ref().map(|v| v.source),
                         );
                     }

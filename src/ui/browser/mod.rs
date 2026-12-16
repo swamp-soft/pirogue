@@ -13,7 +13,7 @@ use super::{
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use listing::{Filter, Folder, Kind, Sort};
 use pirogue::{
-    files::{bytes, clean, date, invalid, is_link, label, roots},
+    files::{bytes, clean, counted, date, invalid, is_link, label, roots},
     job::Job,
     preview::Mode,
 };
@@ -103,9 +103,9 @@ impl Browser {
                 String::new()
             };
             return format!(
-                "{} of {} entries{err}{}   ·   {}",
+                "{} of {}{err}{}   ·   {}",
                 self.rows.len(),
-                f.entries.len(),
+                counted(f.entries.len(), "entry", "entries"),
                 if f.limited {
                     "   ·   Limited to 200k"
                 } else {
@@ -503,7 +503,10 @@ impl Browser {
             w::busy(
                 ui,
                 p,
-                &format!("Reading {} entries…", job.control.progress().0),
+                &format!(
+                    "Reading {}…",
+                    counted(job.control.progress().0, "entry", "entries")
+                ),
             );
             return;
         }

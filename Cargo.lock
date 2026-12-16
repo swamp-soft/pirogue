@@ -121,6 +121,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arabic"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4530e98e3fffa5509bc542756d24e441493efc2dbc5b22c50240808c1532ff8"
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1496,40 +1502,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "pirogue"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "blake3",
- "bytemuck",
- "cfb",
- "crossbeam-channel",
- "eframe",
- "find-msvc-tools",
- "flate2",
- "glam",
- "hayro",
- "ignore",
- "image",
- "memchr",
- "pulldown-cmark",
- "quick-xml 0.42.0",
- "regex",
- "regex-syntax",
- "rustix 1.1.6",
- "rustyline",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "time",
- "unicode-width",
- "windows",
- "windows-core",
- "zip",
-]
-
-[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2228,6 +2200,42 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
+]
+
+[[package]]
+name = "pirogue"
+version = "0.1.1"
+dependencies = [
+ "alacritty_terminal",
+ "arabic",
+ "blake3",
+ "bytemuck",
+ "cfb",
+ "crossbeam-channel",
+ "eframe",
+ "find-msvc-tools",
+ "flate2",
+ "glam",
+ "hayro",
+ "ignore",
+ "image",
+ "memchr",
+ "pulldown-cmark",
+ "quick-xml 0.42.0",
+ "regex",
+ "regex-syntax",
+ "rustix 1.1.6",
+ "rustyline",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "time",
+ "unicode-normalization",
+ "unicode-width",
+ "windows",
+ "windows-core",
+ "zip",
 ]
 
 [[package]]
@@ -2964,6 +2972,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3051,6 +3065,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

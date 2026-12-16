@@ -53,11 +53,22 @@ sizes in an isolated graphical session. `pirogue --qa-shot target/check.png
 --size 1280x800` writes one new PNG. Combine it with `--open`, `--split`,
 `--apps` or `--room` as appropriate. Use a distinct name for each capture.
 The terminal launches real programs. Use a disposable working directory and
-isolated configuration. Verify actual output, interactions and focus behavior.
+isolated configuration. Add `--qa-overlay commands` or `--qa-overlay themes`
+to capture an open palette. Verify actual output, interactions and focus behavior.
 Keep private evidence under `target/`.
 
 Opt-in tests require extra resources. Select each explicitly.
 
+- With ripgrep and fd on PATH, `python3 tools/check_search.py target/release/piro`
+  compares file names and line positions in disposable fixtures. On Windows,
+  run `py -3 tools/check_search.py target/release/piro.exe`. Pass the extracted
+  CLI path to check a release archive.
+- On Windows, `py -3 tools/check_console.py target/debug` verifies the desktop
+  CLI in an isolated hidden console and sends Ctrl+C only after checking that
+  every attached process belongs to that test.
+- `cargo test --locked --bin pirogue desktop_pty_interactions -- --ignored`
+  uses a trusted absolute `PIROGUE_TEST_CLI` path to exercise paste, drag-and-drop,
+  selection, copy, scrolling and resizing in a private egui context.
 - `cargo test --locked --test pty real_dashboard -- --ignored` needs
   `HOGWATCH_TEST_BIN` set to a trusted local Hogwatch TUI executable and
   an isolated local app-data or XDG configuration directory.

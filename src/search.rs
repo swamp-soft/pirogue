@@ -1,6 +1,6 @@
 //! Parallel, bounded search for the CLI and the workbench. Each worker keeps
 //! a reusable input slab. Whole slabs without a literal match skip line parsing.
-use crate::files::{clean, directory, invalid, is_link, open_enumerated};
+use crate::files::{clean_text, directory, invalid, is_link, open_enumerated};
 use crate::job::{Control, threads};
 use ignore::{WalkBuilder, WalkState};
 use memchr::{memchr, memchr_iter, memmem::Finder, memrchr};
@@ -128,6 +128,29 @@ impl Matcher {
     }
 }
 
+/// The search column is a byte offset. Move clipped edges back by at most
+/// three continuation bytes. Avoid validating an entire multi-MiB line to
+/// render a short preview, and keep genuinely invalid input lossy.
+fn snippet(text: &[u8], col: usize) -> String {
+    let boundary = |mut pos: usize| {
+        let min = pos.saturating_sub(3);
+        while pos > min && text.get(pos).is_some_and(|b| b & 0xc0 == 0x80) {
+            pos -= 1;
+        }
+        pos
+    };
+    let start = boundary(col.saturating_sub(SNIPPET / 3));
+    let stop = boundary(text.len().min(start + SNIPPET));
+    let mut s = clean_text(&String::from_utf8_lossy(&text[start..stop]).replace('\t', "    "));
+    if start > 0 {
+        s.insert(0, '…');
+    }
+    if stop < text.len() {
+        s.push('…');
+    }
+    s
+}
+
 #[derive(Default)]
 struct Collector {
     hits: Mutex<Vec<Hit>>,
@@ -155,16 +178,7 @@ impl Run<'_> {
             return;
         }
         let (line, column, preview) = line.map_or((None, None, String::new()), |(n, col, text)| {
-            let start = col.saturating_sub(SNIPPET / 3);
-            let stop = text.len().min(start + SNIPPET);
-            let mut s = clean(&String::from_utf8_lossy(&text[start..stop]).replace('\t', "    "));
-            if start > 0 {
-                s.insert(0, '…');
-            }
-            if stop < text.len() {
-                s.push('…');
-            }
-            (Some(n), Some(col + 1), s)
+            (Some(n), Some(col + 1), snippet(text, col))
         });
         self.out
             .hits
@@ -373,6 +387,22 @@ pub fn search(root: &Path, query: &Query, control: &Control) -> io::Result<Resul
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn preview_edges_never_split_valid_utf8() {
+        for glyph in ["é", "바", "🛶"] {
+            for pad in 0..4 {
+                let prefix = glyph.repeat(242) + &"x".repeat(pad);
+                let text = format!("{prefix}needle{}", glyph.repeat(300));
+                let view = snippet(text.as_bytes(), prefix.len());
+                assert!(view.starts_with('…') && view.ends_with('…'));
+                assert!(view.contains("needle") && !view.contains('�'));
+                assert!(view.len() <= SNIPPET + 6);
+            }
+        }
+        assert_eq!(snippet(b"\xffX", 1), "�X");
+        assert_eq!(snippet(&[], 0), "");
+    }
 
     fn query(text: &str) -> Query {
         Query {

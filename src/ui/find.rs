@@ -7,7 +7,7 @@ use super::{
 };
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use pirogue::{
-    files::{bytes, clean, label},
+    files::{bytes, clean, counted, label},
     job::Job,
     search::{self, Query, Results},
 };
@@ -106,24 +106,28 @@ impl Find {
     pub fn status(&self) -> String {
         if let Some(j) = &self.running {
             let (files, n) = j.control.progress();
-            return format!("Searching   ·   {files} files   ·   {}", bytes(n));
+            return format!(
+                "Searching   ·   {}   ·   {}",
+                counted(files, "file", "files"),
+                bytes(n)
+            );
         }
         if let Some(r) = &self.results {
             return format!(
-                "{} files   ·   {}   ·   {} ms   ·   {} skipped   ·   {} long lines   ·   {} errors",
-                r.files,
+                "{}   ·   {}   ·   {} ms   ·   {} skipped   ·   {}   ·   {}",
+                counted(r.files, "file", "files"),
                 bytes(r.bytes),
                 r.elapsed_ms,
                 r.skipped,
-                r.long_lines,
-                r.errors
+                counted(r.long_lines, "long line", "long lines"),
+                counted(r.errors, "error", "errors")
             );
         }
         format!(
-            "{} workers   ·   Ignore rules {}   ·   {} hits max   ·   {} per file",
-            self.query.workers,
+            "{}   ·   Ignore rules {}   ·   {} max   ·   {} per file",
+            counted(self.query.workers, "worker", "workers"),
             if self.query.no_ignore { "off" } else { "on" },
-            self.query.limit,
+            counted(self.query.limit, "hit", "hits"),
             bytes(self.query.max_bytes)
         )
     }
@@ -197,8 +201,9 @@ impl Find {
                             ui,
                             p,
                             format!(
-                                "{} workers   /   {} hit limit",
-                                self.query.workers, self.query.limit
+                                "{}   /   {} hit limit",
+                                counted(self.query.workers, "worker", "workers"),
+                                self.query.limit
                             ),
                         );
                     });
@@ -264,7 +269,11 @@ impl Find {
                 w::busy(
                     ui,
                     p,
-                    &format!("Searching {files} files   ·   {} scanned", bytes(n)),
+                    &format!(
+                        "Searching {}   ·   {} scanned",
+                        counted(files, "file", "files"),
+                        bytes(n)
+                    ),
                 );
                 w::ellipsis(ui, &self.summary, sans(14.), p.secondary);
             } else if let Some(e) = &self.error {
@@ -275,16 +284,16 @@ impl Find {
                     w::pill(
                         ui,
                         p,
-                        &format!(
-                            "{}{} matches",
-                            r.hits.len(),
-                            if r.truncated { "+" } else { "" }
-                        ),
+                        &if r.truncated {
+                            format!("{}+ matches", r.hits.len())
+                        } else {
+                            counted(r.hits.len(), "match", "matches")
+                        },
                         p.accent,
                     );
                     w::caption(ui, p, format!("{} ms", r.elapsed_ms));
                     if r.errors != 0 {
-                        w::pill(ui, p, &format!("{} errors", r.errors), p.amber);
+                        w::pill(ui, p, &counted(r.errors, "error", "errors"), p.amber);
                     }
                     w::ellipsis(ui, summary, strong(13.), p.secondary);
                 });

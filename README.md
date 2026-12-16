@@ -12,6 +12,7 @@ On Windows, extract the ZIP, then double-click `pirogue.exe`. In an existing ter
 can also use the following commands from the extracted directory.
 
 ```powershell
+.\pirogue.exe --version
 .\pirogue.exe --theme bayou
 .\piro.exe --help
 .\piro.exe shell
@@ -27,7 +28,9 @@ desktop with OpenGL and X11 or Wayland. The CLI and shell also work over SSH.
 ```
 
 Run `help` inside the shell. Try `ls`, `pwd`, `grep TODO .` or `disk . --top 10`.
-Use Tab for path completion and Ctrl+R to search the current session's history.
+Use Tab for path completion and Ctrl+R to search up to 1,000 commands from
+this session. A leading space keeps a command out of Piro's history. Other
+programs and terminal scrollback can still retain the input.
 `cd -` returns to the previous folder. Ctrl+D or `exit` closes the shell.
 
 The shell passes arguments directly to programs. It supports quotes, `|` pipelines and
@@ -37,6 +40,17 @@ Use `piro shell -c "echo ready"` to run a command noninteractively. The language
 substitution, redirection, scripting and background job control. Select Command Prompt
 on Windows or Bash on Linux with `pirogue --profile system`. Use `-e PROGRAM [ARG...]`
 last to launch a specific program. Never pass untrusted input to `-c`.
+
+A pipeline reports its last program's status. A nonzero status stops the
+next `&&` step and appears in brackets at the prompt. Ctrl+C in the shell
+shows `[130]`. Programs that handle interrupts can return their own status.
+Windows maps the Ctrl+C exit status to 130 and other exit values outside
+0–255 to 255. On Linux
+a terminating signal maps to 128 plus its number.
+
+On Windows, `.\tool.v2` can launch `.\tool.v2.exe`. A batch file needs
+an explicit interpreter. For example, use `cmd /d /c npm --version` for a
+trusted npm shim. Command Prompt applies its own quoting and expansion rules.
 
 ## Working in the desktop
 
@@ -59,6 +73,16 @@ The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback pe
 Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
 workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
 The themes are `bayou`, `graphite`, `dusk`, `ember`, `oled` and `paper`.
+
+The desktop includes Hangul, Hebrew and Arabic fallback fonts. The primary
+terminal renders Hebrew and Arabic one word at a time, keeping arguments,
+punctuation and numbers in their original columns. Alternate screens and
+mouse-reporting programs control their own cell layout. Full paragraph
+bidirectional layout and joined color emoji are outside this preview.
+Selection and copying use the original terminal text. Chinese and Japanese
+coverage depends on system fonts. On minimal Ubuntu desktops, the
+`fonts-noto-cjk` package provides the Noto Sans CJK face Pirogue looks for
+at startup.
 
 ```text
 pirogue --split vertical --cwd .
@@ -144,7 +168,10 @@ before comparing bytes. A match never schedules removal.
 time. `piro.apps.v1` keeps the reported size, measured data and difference separate.
 Shared files and packages with incomplete ownership records need individual review.
 The desktop identifies data sources. A dash means a date or size has no reliable
-local evidence. Dates use UTC. An update can change a registration date.
+local evidence. Pirogue displays timestamps in local time and explicitly marks
+any UTC fallback. Installer and package log dates keep the recorded calendar
+day. In JSON, date-only evidence carries `date_only: true` and encodes that
+day as midnight UTC. An update can change a registration date.
 
 Windows uses uninstall registrations, packaged apps, available installer events,
 UserAssist launch evidence and Steam records. Removal goes through a reviewed
@@ -168,6 +195,13 @@ pressing Enter. No arbitrary uninstall string from package metadata is executed.
    the Recycle Bin and can refuse locations without recycling support. Select
    `--review --recovery` explicitly for same-volume Pirogue Recovery on Windows.
    A failed recycle does not automatically switch destinations.
+
+On Windows the review checks for a disabled Recycle Bin on the selected drive.
+If disabled, the CLI explains the available alternative before asking for a
+code. In Storage choose **Pirogue Recovery** to review a separate move. A
+different drive from local app data cannot use that destination. The JSON
+plan includes `recycle_blocked` or `recovery_blocked` when a reason is known.
+Windows can still decline a move during the final checks.
 
 Moving files does not immediately free their space. Check the desktop Trash or
 Recycle Bin to restore them. For the separate Windows recovery area, run

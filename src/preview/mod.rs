@@ -7,7 +7,7 @@ mod pipe;
 pub mod scene;
 pub mod video;
 use crate::{
-    files::{invalid, read_limited, regular, unsafe_char},
+    files::{invalid, read_limited, regular, unsafe_text_char},
     job::Control,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
@@ -197,7 +197,7 @@ fn source(mut file: File, size: u64, line: u64, ctl: &Control) -> io::Result<Con
             if c == '\t' {
                 line.push_str("    ")
             } else {
-                line.push(if unsafe_char(c) { '\u{fffd}' } else { c })
+                line.push(if unsafe_text_char(c) { '\u{fffd}' } else { c })
             }
         }
         if end < raw.len() {
@@ -214,6 +214,14 @@ fn source(mut file: File, size: u64, line: u64, ctl: &Control) -> io::Result<Con
     }))
 }
 
+fn image_error(error: image::ImageError) -> io::Error {
+    match error {
+        image::ImageError::Limits(_) => invalid("Image exceeds the preview size or memory limit"),
+        image::ImageError::Unsupported(_) => invalid("Unsupported image format or encoding"),
+        _ => invalid("Could not read the image. The file may be damaged or incomplete."),
+    }
+}
+
 fn picture(data: &[u8], max_side: usize, ctl: &Control) -> io::Result<Picture> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(32_768);
@@ -221,7 +229,7 @@ fn picture(data: &[u8], max_side: usize, ctl: &Control) -> io::Result<Picture> {
     limits.max_alloc = Some(192 << 20);
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let mut decoder = reader.into_decoder().map_err(image_error)?;
     let (w, h) = decoder.dimensions();
     if w == 0
         || h == 0
@@ -230,9 +238,9 @@ fn picture(data: &[u8], max_side: usize, ctl: &Control) -> io::Result<Picture> {
     {
         return Err(invalid("Image exceeds 32 megapixels or the decode budget"));
     }
-    let orientation = decoder.orientation().map_err(io::Error::other)?;
+    let orientation = decoder.orientation().map_err(image_error)?;
     ctl.check()?;
-    let mut img = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(image_error)?;
     ctl.check()?;
     img.apply_orientation(orientation);
     let original = [img.width(), img.height()];
@@ -282,6 +290,16 @@ mod tests {
             assert_eq!(t.hex, hex);
             assert!(t.lines[0].contains(needle));
         }
+    }
+    #[test]
+    fn damaged_png_has_a_readable_error() {
+        let err = picture(b"\x89PNG\r\n\x1a\nbroken", 512, &Control::default())
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.to_string(),
+            "Could not read the image. The file may be damaged or incomplete."
+        );
     }
     #[test]
     fn image_preview_fits_available_texture() {

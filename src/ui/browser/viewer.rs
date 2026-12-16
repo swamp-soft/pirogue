@@ -11,7 +11,7 @@ use crate::ui::{
 use eframe::egui::{self, Align, Key, Layout, Rect, Sense, Ui, Vec2, pos2, vec2};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use pirogue::{
-    files::{bytes, clean, label},
+    files::{bytes, clean, counted, label},
     job::Job,
     preview::{self, Content, Mode, Source, document::Document, scene::Scene},
 };
@@ -228,7 +228,7 @@ impl Viewer {
                 if s.hex {
                     return format!("Hex{note}   ·   {}", bytes(self.size));
                 }
-                format!("{} lines{note}", s.lines.len())
+                format!("{}{note}", counted(s.lines.len(), "line", "lines"))
             }
             Some(Show::Image {
                 original: [w, h],
@@ -511,6 +511,60 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_orbits_the_mesh_shift_pans_and_zoom_stays_under_the_pointer() {
+        use egui::{CentralPanel, Context, Event, Modifiers, PointerButton, Pos2, RawInput};
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(640., 420.));
+        let mut camera = Camera::default();
+        let frame = |camera: &mut Camera, modifiers, events| {
+            let _ = ctx.run(
+                RawInput {
+                    modifiers,
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        camera.interact(ui, ui.max_rect(), true);
+                    });
+                },
+            );
+        };
+        let origin = rect.center();
+        let button = |pos, pressed, modifiers| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let off = Modifiers::NONE;
+        frame(&mut camera, off, vec![Event::PointerMoved(origin)]);
+        frame(&mut camera, off, vec![button(origin, true, off)]);
+        let next = origin + vec2(67., 22.);
+        frame(&mut camera, off, vec![Event::PointerMoved(next)]);
+        let angles = (camera.yaw, camera.pitch);
+        assert!(angles.0 > 0. && angles.0 < 0.1 && angles.1 > 0.45);
+        assert_eq!(camera.pan, Vec2::ZERO);
+        let diff = vec2(13., -20.);
+        let pos = next + diff;
+        frame(
+            &mut camera,
+            Modifiers::SHIFT,
+            vec![Event::PointerMoved(pos)],
+        );
+        assert_eq!((camera.yaw, camera.pitch), angles);
+        assert_eq!(camera.pan, diff);
+        frame(&mut camera, off, vec![button(pos, false, off)]);
+        let from_center = pos - origin;
+        let before = (from_center - camera.pan) / camera.zoom;
+        frame(&mut camera, off, vec![Event::Zoom(1.5)]);
+        assert!(camera.zoom > 1.);
+        let after = (from_center - camera.pan) / camera.zoom;
+        assert!((after - before).length() < 0.01);
+    }
 
     #[test]
     fn model_fits_after_orbit_and_aspect_changes() {

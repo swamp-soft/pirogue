@@ -17,7 +17,7 @@ use pirogue::{
         cleanup::{self, MAX_FILES},
         duplicates::Duplicates,
     },
-    files::{bytes, capacity, clean, label, roots},
+    files::{bytes, capacity, clean, counted, label, roots},
     job::Job,
 };
 use review::Review;
@@ -282,13 +282,20 @@ impl Storage {
     pub fn status(&self) -> String {
         if let Some(job) = &self.scan {
             let (n, b) = job.control.progress();
-            return format!("Scanning   ·   {} entries   ·   {}", n, bytes(b));
+            return format!(
+                "Scanning   ·   {}   ·   {}",
+                counted(n, "entry", "entries"),
+                bytes(b)
+            );
         }
         if let Some(t) = &self.tree {
             let s = &t.stats;
             return format!(
-                "{} files    ·    {} folders    ·    {} hard-link aliases    ·    {} ms",
-                s.unique_files, s.directories, s.hard_link_aliases, s.elapsed_ms
+                "{}    ·    {}    ·    {}    ·    {} ms",
+                counted(s.unique_files, "file", "files"),
+                counted(s.directories, "folder", "folders"),
+                counted(s.hard_link_aliases, "hard-link alias", "hard-link aliases"),
+                s.elapsed_ms
             );
         }
         "Select a local folder or volume to inspect".into()
@@ -386,7 +393,8 @@ impl Storage {
                 ui,
                 p,
                 &format!(
-                    "Reading directories   ·   {count} entries   ·   {}",
+                    "Reading directories   ·   {}   ·   {}",
+                    counted(count, "entry", "entries"),
                     bytes(amount)
                 ),
             );
@@ -502,8 +510,8 @@ impl Storage {
                 w::cell(ui, at.translate(vec2(0., 10.)), value, strong(18.), *fg);
             }
         }
-        resp.on_hover_text(format!("{} links, {} mounts, {} special files, {} errors, {} hard-link aliases.\nAllocated size uses filesystem reports. Logical size counts file contents.{}",
-            s.links_skipped,s.mounts_skipped,s.special_skipped,s.errors,s.hard_link_aliases,
+        resp.on_hover_text(format!("{}, {}, {}, {}, {}.\nAllocated size uses filesystem reports. Logical size counts file contents.{}",
+            counted(s.links_skipped,"link","links"), counted(s.mounts_skipped,"mount","mounts"), counted(s.special_skipped,"special file","special files"), counted(s.errors,"error","errors"), counted(s.hard_link_aliases,"hard-link alias","hard-link aliases"),
             if s.truncated{"\nEntry limit reached. Scan a smaller subtree for a complete result."}else{""}));
     }
     fn controls(&mut self, ui: &mut Ui, p: Paint, tree: &Arc<Scan>) {
@@ -652,7 +660,10 @@ impl Storage {
                     w::caption(
                         ui,
                         p,
-                        format!("{} matching files across this scan", self.rows.matches),
+                        format!(
+                            "{} across this scan",
+                            counted(self.rows.matches, "matching file", "matching files")
+                        ),
                     );
                 }
                 Mode::Types => {
@@ -746,8 +757,8 @@ impl Storage {
                                 ui,
                                 p,
                                 format!(
-                                    "{} groups   ·   {} repeated   ·   {} skipped",
-                                    self.rows.matches,
+                                    "{}   ·   {} repeated   ·   {} skipped",
+                                    counted(self.rows.matches, "group", "groups"),
                                     bytes(self.rows.total),
                                     set.unreadable_or_changed
                                 ),
@@ -762,8 +773,8 @@ impl Storage {
                 ui,
                 p,
                 format!(
-                    "{} additional files omitted. Narrow the filter for more detail.",
-                    self.rows.omitted
+                    "{} omitted. Narrow the filter for more detail.",
+                    counted(self.rows.omitted, "additional file", "additional files")
                 ),
             );
         }

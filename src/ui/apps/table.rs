@@ -202,9 +202,9 @@ fn column(item: &Program, by: Sort, p: Paint) -> (String, Color32) {
             .measured
             .as_ref()
             .map(|m| format!("{}{}", if m.partial { "~" } else { "" }, bytes(m.allocated))),
-        Sort::First => item.first_install.as_ref().map(|e| date(e.unix)),
-        Sort::Updated => item.updated.as_ref().map(|e| date(e.unix)),
-        Sort::Last => item.last_used.as_ref().map(|e| date(e.unix)),
+        Sort::First => item.first_install.as_ref().map(|e| e.display_date()),
+        Sort::Updated => item.updated.as_ref().map(|e| e.display_date()),
+        Sort::Last => item.last_used.as_ref().map(|e| e.display_date()),
     };
     match val {
         Some(v)

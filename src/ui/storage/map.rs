@@ -7,7 +7,7 @@ use crate::ui::{
 use eframe::egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use pirogue::{
     disk::{Id, Kind, Metric, Scan},
-    files::{bytes, label},
+    files::{bytes, counted, label},
 };
 
 const VISIBLE: usize = 160;
@@ -135,7 +135,13 @@ pub(super) fn show(
             StrokeKind::Inside,
         );
         let name = key.map_or_else(
-            || format!("{} more items", rows.matches.saturating_sub(VISIBLE)),
+            || {
+                counted(
+                    rows.matches.saturating_sub(VISIBLE),
+                    "more item",
+                    "more items",
+                )
+            },
             |id| label(scan.node(id).name()),
         );
         let share = value as f64 / rows.total.max(1) as f64;
@@ -176,7 +182,7 @@ pub(super) fn show(
                 w::cell(
                     ui,
                     r,
-                    &format!("{} files", scan.node(id).files),
+                    &counted(scan.node(id).files, "file", "files"),
                     sans(12.),
                     p.secondary,
                 );

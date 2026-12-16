@@ -102,10 +102,28 @@ pub fn unsafe_char(c: char) -> bool {
         '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
+/// Text may contain Persian non-joiners and emoji joiners. Paths used in
+/// reviews and launch decisions still use the stricter unsafe_char check.
+pub fn unsafe_text_char(c: char) -> bool {
+    !matches!(c, '\u{200c}' | '\u{200d}') && unsafe_char(c)
+}
+
+pub fn clean_text(s: &str) -> String {
+    s.chars()
+        .map(|c| if unsafe_text_char(c) { '\u{fffd}' } else { c })
+        .collect()
+}
+
 pub fn clean(s: &str) -> String {
     s.chars()
         .map(|c| if unsafe_char(c) { '\u{fffd}' } else { c })
         .collect()
+}
+
+/// Format a human-facing count. Machine-readable fields stay numeric.
+pub fn counted<N: std::fmt::Display + From<u8> + PartialEq>(n: N, one: &str, many: &str) -> String {
+    let unit = if n == N::from(1) { one } else { many };
+    format!("{n} {unit}")
 }
 
 pub fn bytes(n: u64) -> String {
@@ -127,10 +145,19 @@ pub fn epoch(t: SystemTime) -> Option<i64> {
 }
 
 pub fn date(timestamp: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp(timestamp)
-        .ok()
-        .map(|t| t.date().to_string())
-        .unwrap_or_else(|| "—".into())
+    let Ok(utc) = time::OffsetDateTime::from_unix_timestamp(timestamp) else {
+        return "—".into();
+    };
+    // Look up the offset at the event, including historic daylight saving
+    // rules. Do not apply today's offset to older files.
+    local_day(utc, time::UtcOffset::local_offset_at(utc).ok())
+}
+
+fn local_day(utc: time::OffsetDateTime, offset: Option<time::UtcOffset>) -> String {
+    match offset.and_then(|offset| utc.checked_to_offset(offset)) {
+        Some(local) => local.date().to_string(),
+        None => format!("{} UTC", utc.date()),
+    }
 }
 
 /// Common local entry points. Do not spin up removable drives or access
@@ -191,9 +218,21 @@ mod tests {
     #[test]
     fn labels_are_single_line_and_never_drive_operations() {
         assert_eq!(clean("\x1b[31m\r\n\u{202e}abc"), "�[31m���abc");
+        assert_eq!(counted(0usize, "match", "matches"), "0 matches");
+        assert_eq!(counted(1u64, "match", "matches"), "1 match");
+        assert_eq!(counted(2u32, "match", "matches"), "2 matches");
         assert_eq!(bytes(1024), "1.0 KiB");
         assert_eq!(bytes(u64::MAX), "16.0 EiB");
-        assert_eq!(date(0), "1970-01-01");
+    }
+
+    #[test]
+    fn local_dates_cross_day_boundaries_and_label_the_utc_fallback() {
+        use time::macros::{datetime, offset};
+        let instant = datetime!(2026-12-16 06:50 UTC);
+        assert_eq!(local_day(instant, Some(offset!(-8))), "2026-12-15");
+        assert_eq!(local_day(instant, Some(offset!(+5:30))), "2026-12-16");
+        assert_eq!(local_day(instant, None), "2026-12-16 UTC");
+        assert_eq!(date(i64::MAX), "—");
     }
 
     #[test]

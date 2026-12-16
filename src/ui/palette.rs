@@ -1,12 +1,15 @@
 //! Searchable, keyboard-navigable commands. Filtering never runs a command.
 use super::{
-    Intent, Overlay, Page, Workbench,
+    Intent, Overlay, Page,
     icon::{self, Icon},
     monitor::Monitor,
     style::{Paint, Theme, sans, strong},
     widgets as w,
 };
 use eframe::egui::{self, Align, Key, Modifiers, Rect, Ui, pos2, vec2};
+
+const ROW: f32 = 34.;
+const GAP: f32 = 3.;
 
 #[derive(Clone, Copy)]
 enum Choice {
@@ -44,7 +47,7 @@ impl Choice {
         current: Theme,
         scroll: bool,
     ) -> bool {
-        let (r, resp) = w::row(ui, 34.);
+        let (r, resp) = w::row(ui, ROW);
         w::row_fill(ui, p, r, &resp, active);
         let center = r.left_center();
         let x = match self {
@@ -112,11 +115,35 @@ impl Choice {
     }
 }
 
-impl Workbench {
-    pub(super) fn overlay(&mut self, ctx: &egui::Context, p: Paint, intent: &mut Option<Intent>) {
-        let Some(mode) = &self.overlay else { return };
-        let full = matches!(mode, Overlay::Commands);
-        let answer = egui::Modal::new("palette".into()).show(ctx, |ui| {
+pub(super) struct Palette {
+    mode: Overlay,
+    filter: String,
+    highlight: usize,
+    reset: bool,
+}
+
+impl Palette {
+    pub(super) fn new(mode: Overlay) -> Self {
+        Self {
+            mode,
+            filter: String::new(),
+            highlight: 0,
+            reset: true,
+        }
+    }
+
+    /// Return true when the host should close this overlay.
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        theme: Theme,
+        intent: &mut Option<Intent>,
+    ) -> bool {
+        let full = matches!(self.mode, Overlay::Commands);
+        let p = theme.paint();
+        let id = egui::Id::new(("palette", full));
+        let area = egui::Modal::default_area(id).fade_in(false);
+        let answer = egui::Modal::new(id).area(area).show(ctx, |ui| {
             let width = (ctx.content_rect().width() - 64.).clamp(290., 440.);
             ui.set_width(width);
             let (up, down, enter) = ui.input_mut(|i| {
@@ -156,57 +183,203 @@ impl Workbench {
                     }
                 })
                 .collect::<Vec<_>>();
-            if choices.is_empty() {
-                w::caption(ui, p, "No matching commands");
-                return;
-            }
+            // A centred modal is measured against its previous frame. A
+            // max height alone grows the list by one footer per frame.
+            // Reserve whole rows from the viewport, even while filtering.
+            let max_rows = if full {
+                Page::ALL.len() + Monitor::ALL.len() + Theme::ALL.len()
+            } else {
+                Theme::ALL.len()
+            };
+            let visible = ((ctx.content_rect().height() - 152. + GAP) / (ROW + GAP))
+                .floor()
+                .clamp(1., max_rows as f32);
+            let height = visible * (ROW + GAP) - GAP;
             let count = choices.len();
-            let reset = std::mem::take(&mut self.reset_palette) || changed;
+            let reset = std::mem::take(&mut self.reset) || changed;
             if reset {
                 self.highlight = if full {
                     0
                 } else {
-                    Theme::ALL
-                        .iter()
-                        .position(|t| *t == self.theme)
-                        .unwrap_or(0)
+                    Theme::ALL.iter().position(|t| *t == theme).unwrap_or(0)
                 };
             }
-            if up {
+            if up && count > 0 {
                 self.highlight += count - 1;
             }
             if down {
                 self.highlight += 1;
             }
-            self.highlight %= count;
-            let height = (ctx.content_rect().height() - 152.).clamp(150., 540.);
-            ui.spacing_mut().item_spacing.y = 3.;
-            egui::ScrollArea::vertical()
-                .id_salt("palette-list")
+            self.highlight %= count.max(1);
+            ui.spacing_mut().item_spacing.y = GAP;
+            let mut list = egui::ScrollArea::vertical()
+                .id_salt(("palette-list", full))
+                .min_scrolled_height(height)
                 .max_height(height)
-                .show(ui, |ui| {
-                    for (i, &choice) in choices.iter().enumerate() {
-                        let active = i == self.highlight;
-                        let click =
-                            choice.row(ui, p, full, active, self.theme, reset || up || down);
-                        if click || (active && enter) {
-                            *intent = Some(choice.intent());
-                        }
+                .auto_shrink([false, false])
+                .animated(false);
+            if reset {
+                list = list.vertical_scroll_offset(0.);
+            }
+            list.show(ui, |ui| {
+                if choices.is_empty() {
+                    w::caption(ui, p, "No matching commands");
+                }
+                for (i, &choice) in choices.iter().enumerate() {
+                    let active = i == self.highlight;
+                    let click =
+                        choice.row(ui, p, full, active, theme, up || down || (reset && !full));
+                    if click || (active && enter) {
+                        *intent = Some(choice.intent());
                     }
-                });
+                }
+            });
             if full {
-                w::caption(ui, p, "↑ ↓ Select      Enter Open      Esc Close");
+                let footer = w::caption(ui, p, "↑ ↓ Select      Enter Open      Esc Close");
+                if count > visible as usize {
+                    ui.painter().text(
+                        pos2(ui.max_rect().right() - 4., footer.rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        format!("{} of {count}", self.highlight + 1),
+                        sans(12.5),
+                        p.secondary,
+                    );
+                }
             }
         });
-        if answer.should_close() || intent.is_some() {
-            self.overlay = None;
-        }
+        answer.should_close() || intent.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn frame(
+        ctx: &egui::Context,
+        palette: &mut Palette,
+        size: egui::Vec2,
+        step: u32,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Option<Intent>) {
+        let mut intent = None;
+        let output = ctx.run(
+            egui::RawInput {
+                time: Some(f64::from(step) / 60.),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                palette.show(ctx, Theme::Bayou, &mut intent);
+            },
+        );
+        (output, intent)
+    }
+
+    fn position(frame: &egui::FullOutput, label: &str) -> egui::Pos2 {
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing painted row {label}"))
+    }
+
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::ui::style::fonts(&ctx);
+        Theme::Bayou.apply(&ctx);
+        ctx
+    }
+
+    #[test]
+    fn early_click_opens_the_same_row_as_a_settled_click() {
+        use egui::{Event, PointerButton};
+        for size in [vec2(1360., 850.), vec2(560., 420.)] {
+            let ctx = context();
+            let mut palette = Palette::new(Overlay::Commands);
+            let mut rows = Vec::new();
+            for step in 0..=54 {
+                let (out, _) = frame(&ctx, &mut palette, size, step, vec![]);
+                if step >= 2 {
+                    rows.push(position(&out, "Open Storage"));
+                }
+            }
+            let settled = *rows.last().unwrap();
+            for (step, row) in rows.iter().enumerate() {
+                assert!(
+                    (row.y - settled.y).abs() <= 0.5,
+                    "frame {} at {size:?}: {row:?} vs {settled:?}",
+                    step + 2
+                );
+            }
+
+            let ctx = context();
+            let mut palette = Palette::new(Overlay::Commands);
+            for step in 0..6 {
+                frame(&ctx, &mut palette, size, step, vec![]);
+            }
+            let button = |pressed| Event::PointerButton {
+                pos: settled,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(
+                &ctx,
+                &mut palette,
+                size,
+                6,
+                vec![Event::PointerMoved(settled), button(true)],
+            );
+            let (_, intent) = frame(&ctx, &mut palette, size, 7, vec![button(false)]);
+            assert!(matches!(intent, Some(Intent::Page(Page::Storage))));
+        }
+    }
+
+    #[test]
+    fn filtering_and_reopening_do_not_move_the_command_field_or_leave_a_stale_selection() {
+        let ctx = context();
+        let size = vec2(560., 420.);
+        let mut palette = Palette::new(Overlay::Commands);
+        for step in 0..3 {
+            frame(&ctx, &mut palette, size, step, vec![]);
+        }
+        let (all, _) = frame(&ctx, &mut palette, size, 3, vec![]);
+        let top = position(&all, "Open Terminal").y;
+        let footer = "↑ ↓ Select      Enter Open      Esc Close";
+        let y = position(&all, footer).y;
+        let (none, action) = frame(
+            &ctx,
+            &mut palette,
+            size,
+            4,
+            vec![egui::Event::Text("zzzz".into())],
+        );
+        assert!(action.is_none());
+        assert_eq!(position(&none, footer).y, y);
+        position(&none, "No matching commands");
+
+        let mut palette = Palette::new(Overlay::Commands);
+        palette.filter = "storage".into();
+        let (filtered, _) = frame(&ctx, &mut palette, size, 5, vec![]);
+        assert_eq!(position(&filtered, "Open Storage").y, top);
+        assert_eq!(position(&filtered, footer).y, y);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (_, selected) = frame(&ctx, &mut palette, size, 6, vec![key(Key::Enter)]);
+        assert!(matches!(selected, Some(Intent::Page(Page::Storage))));
+    }
+
     #[test]
     fn command_search_matches_words_in_any_order() {
         assert!(Choice::Monitor(Monitor::Room).matches("room hog"));

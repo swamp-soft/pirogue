@@ -115,7 +115,7 @@ impl Usage {
                 when = when.max(last);
             }
             if let Some(unix) = when {
-                return Some(Evidence { unix, source });
+                return Some(Evidence::instant(unix, source));
             }
         }
         None

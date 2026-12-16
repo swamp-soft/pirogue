@@ -3,7 +3,7 @@
 mod editor;
 mod parse;
 
-use crate::files::{self, bytes, clean, date, invalid, label, unsafe_char};
+use crate::files::{self, bytes, clean, date, invalid, label, unsafe_text_char};
 pub use parse::quoted;
 use rustyline::{Config, Editor, error::ReadlineError, hint::HistoryHinter, history::MemHistory};
 use std::env;
@@ -38,6 +38,7 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
             return write_builtin(name.to_str().unwrap_or(""), rest);
         }
         [option, script] if option == "-c" => {
+            handle_interrupts()?;
             return Session::default()
                 .execute(script.to_str().ok_or_else(|| invalid("Expected UTF-8"))?);
         }
@@ -59,6 +60,10 @@ fn handle_interrupts() -> io::Result<()> {
     unsafe extern "system" fn on_signal(kind: u32) -> windows_core::BOOL {
         (kind == CTRL_C_EVENT).into()
     }
+    // A launcher can leave CTRL_C_EVENT disabled for all descendants. Clear
+    // that inherited bit before spawning any children, even for shell -c.
+    // SAFETY: None selects the per-process flag and supplies no callback.
+    unsafe { SetConsoleCtrlHandler(None, false) }.map_err(io::Error::other)?;
     // SAFETY: the callback is a stateless function valid for the process lifetime.
     // A handler (unlike setting the ignore flag) isn't inherited by new children.
     unsafe { SetConsoleCtrlHandler(Some(on_signal), true) }.map_err(io::Error::other)
@@ -120,12 +125,18 @@ fn prompt_path(mut path: String, columns: u16, marker: &str) -> String {
     path
 }
 
-fn interactive() -> rustyline::Result<u8> {
+fn history_config() -> rustyline::Result<(Config, MemHistory)> {
     let config = Config::builder()
         .history_ignore_space(true)
         .max_history_size(1000)?
         .build();
-    let mut editor = Editor::<editor::Assist, MemHistory>::with_history(config, MemHistory::new())?;
+    let history = MemHistory::with_config(&config);
+    Ok((config, history))
+}
+
+fn interactive() -> rustyline::Result<u8> {
+    let (config, history) = history_config()?;
+    let mut editor = Editor::<editor::Assist, MemHistory>::with_history(config, history)?;
     editor.set_helper(Some(editor::Assist(HistoryHinter::new())));
     let mut session = Session::default();
     let columns = editor.dimensions().map_or(80, |(cols, _)| cols);
@@ -149,7 +160,7 @@ fn interactive() -> rustyline::Result<u8> {
                 if line.trim().is_empty() {
                     continue;
                 }
-                if !line.chars().any(unsafe_char) {
+                if !line.chars().any(unsafe_text_char) {
                     editor.add_history_entry(line.as_str())?;
                 }
                 match session.execute(&line) {
@@ -253,14 +264,30 @@ fn pipeline(stages: parse::Pipeline) -> io::Result<u8> {
     }
     let mut last = Ok(0);
     for mut child in children {
-        let result = child
-            .wait()
-            .map(|s| s.code().unwrap_or(130).clamp(0, 255) as u8);
+        let result = child.wait().map(shell_status);
         if last.is_ok() {
             last = result;
         }
     }
     last
+}
+
+/// Only a native zero means success. Windows returns a DWORD and exposes
+/// NT failures as negative i32s. Keep the shell status portable and nonzero.
+fn shell_status(status: std::process::ExitStatus) -> u8 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return (128 + signal).min(255) as u8;
+        }
+    }
+    match status.code() {
+        #[cfg(windows)]
+        Some(code) if code == windows::Win32::Foundation::STATUS_CONTROL_C_EXIT.0 => 130,
+        Some(code) => u8::try_from(code).unwrap_or(255),
+        None => 1,
+    }
 }
 
 fn program(args: &[String]) -> io::Result<Command> {
@@ -288,12 +315,21 @@ fn program(args: &[String]) -> io::Result<Command> {
 /// Resolve an explicit command without implicitly searching the workspace.
 pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
     let path = Path::new(name);
-    let check = |p: PathBuf| -> Option<PathBuf> {
+    let find = |check: fn(PathBuf) -> Option<PathBuf>| -> io::Result<Option<PathBuf>> {
+        if path.components().count() != 1 || path.is_absolute() {
+            Ok(check(std::path::absolute(path)?))
+        } else {
+            Ok(env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .filter(|dir| dir.is_absolute())
+                .find_map(|dir| check(dir.join(path))))
+        }
+    };
+    let found = find(|p| {
         #[cfg(windows)]
         let p = match p.extension() {
-            None => p.with_extension("exe"),
             Some(s) if s.eq_ignore_ascii_case("exe") || s.eq_ignore_ascii_case("com") => p,
-            _ => return None, // no implicit cmd.exe for batch files
+            Some(s) if is_batch(s) => return None,
+            _ => p.with_added_extension("exe"),
         };
         let meta = p.metadata().ok()?;
         #[cfg(unix)]
@@ -304,14 +340,38 @@ pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
             }
         }
         meta.is_file().then_some(p)
-    };
-    let found = if path.components().count() != 1 || path.is_absolute() {
-        check(std::path::absolute(path)?)
-    } else {
-        env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|dir| dir.is_absolute())
-            .find_map(|dir| check(dir.join(path)))
-    };
+    })?;
+    // Look for a batch shim only on a miss. Never pass its arguments to
+    // cmd.exe automatically, or interpolate unsafe tokens into the hint.
+    #[cfg(windows)]
+    if found.is_none()
+        && find(|p| {
+            if p.extension().is_some_and(is_batch) {
+                return p.is_file().then_some(p);
+            }
+            ["cmd", "bat"]
+                .into_iter()
+                .map(|ext| p.with_added_extension(ext))
+                .find(|f| f.is_file())
+        })?
+        .is_some()
+    {
+        let example = if name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
+        {
+            name
+        } else {
+            "COMMAND"
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "{} is a batch script. If you trust it, try `cmd /c {example}`.",
+                clean(name)
+            ),
+        ));
+    }
     found.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -321,6 +381,24 @@ pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
             ),
         )
     })
+}
+
+#[cfg(windows)]
+fn is_batch(ext: &std::ffi::OsStr) -> bool {
+    ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+}
+
+/// Classify the link itself without querying its target. A Windows junction
+/// reports the directory attribute even when Metadata::is_dir returns false.
+fn listed_directory(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+    }
+    #[cfg(unix)]
+    meta.is_dir()
 }
 
 fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
@@ -333,7 +411,7 @@ fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
                 if i > 0 {
                     write!(out, " ")?;
                 }
-                write!(out, "{}", clean(&arg.to_string_lossy()))?;
+                write!(out, "{}", files::clean_text(&arg.to_string_lossy()))?;
             }
             writeln!(out)?;
         }
@@ -342,7 +420,7 @@ fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
             let mut list = Vec::new();
             for entry in std::fs::read_dir(path)?.take(100_001).flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
-                let dir = meta.is_dir();
+                let dir = listed_directory(&meta);
                 let link = files::is_link(&meta);
                 let mut name = clean(&entry.file_name().to_string_lossy());
                 if link {
@@ -357,7 +435,9 @@ fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
             }
             list.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
             for (file, name, meta) in list {
-                let size = if file {
+                let size = if files::is_link(&meta) {
+                    if file { "LINK" } else { "DIR LINK" }.into()
+                } else if file {
                     bytes(meta.len())
                 } else {
                     "DIR".into()
@@ -386,7 +466,7 @@ fn show_text(out: &mut dyn Write, reader: impl io::Read) -> io::Result<()> {
         match c {
             '\r' if it.peek() == Some(&'\n') => (),
             '\t' | '\n' => write!(out, "{c}")?,
-            c if unsafe_char(c) => write!(out, "�")?,
+            c if unsafe_text_char(c) => write!(out, "�")?,
             _ => write!(out, "{c}")?,
         }
     }
@@ -399,6 +479,23 @@ fn show_text(out: &mut dyn Write, reader: impl io::Read) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_commands_never_enter_the_thousand_line_session_history() {
+        use rustyline::history::History;
+        let (_, mut history) = history_config().unwrap();
+        assert!(!history.add(" echo private").unwrap());
+        for i in 0..1000 {
+            assert!(history.add(&format!("echo {i}")).unwrap());
+        }
+        assert_eq!(history.len(), 1000);
+        assert_eq!(&history[0], "echo 0");
+        assert!(!history.add(" echo private").unwrap());
+        assert!(history.add("echo next").unwrap());
+        assert_eq!(history.len(), 1000);
+        assert_eq!(&history[0], "echo 1");
+        assert_eq!(&history[999], "echo next");
+    }
+
     #[test]
     fn prompt_reserves_edit_space_for_long_and_wide_directories() {
         use unicode_width::UnicodeWidthStr;

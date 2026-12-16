@@ -220,7 +220,7 @@ fn manifest(base: &Path, id: u32, text: &str, now: i64) -> Option<Installed> {
         let unix = fields.get(key)?.parse::<i64>().ok()?;
         (1..=now)
             .contains(&unix)
-            .then_some(Evidence { unix, source })
+            .then_some(Evidence::instant(unix, source))
     };
     Some(Installed {
         id,
@@ -348,10 +348,7 @@ mod tests {
         let game = manifest(base, 321, SAMPLE, 2000).unwrap();
         assert_eq!(game.location, base.join("common/Example"));
         let mut program = Program {
-            last_used: Some(Evidence {
-                unix: 1500,
-                source: "recent",
-            }),
+            last_used: Some(Evidence::instant(1500, "recent")),
             ..Default::default()
         };
         merge(&mut program, game);

@@ -1,7 +1,7 @@
 use crate::{
     apps::{self, Sort},
     disk::{self, Metric, ROOT, cleanup},
-    files::{bytes, clean, date, invalid, label},
+    files::{bytes, clean, counted, date, invalid, label},
     job::Control,
     search::{self, Query},
 };
@@ -242,20 +242,27 @@ fn disk(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
         let s = &index.stats;
         writeln!(
             out,
-            "{}   {} files in {} folders   {} ms",
-            summary.path, summary.files, s.directories, s.elapsed_ms
+            "{}   {} in {}   {} ms",
+            summary.path,
+            counted(summary.files, "file", "files"),
+            counted(s.directories, "folder", "folders"),
+            s.elapsed_ms
         )?;
         writeln!(
             out,
-            "{} on disk   {} logical   {} extra hard links",
+            "{} on disk   {} logical   {}",
             bytes(summary.allocated),
             bytes(summary.logical),
-            s.hard_link_aliases
+            counted(s.hard_link_aliases, "extra hard link", "extra hard links")
         )?;
         writeln!(
             out,
-            "Skipped {} links, {} mounts, {} special files. {} errors. Partial={}",
-            s.links_skipped, s.mounts_skipped, s.special_skipped, s.errors, summary.partial
+            "Skipped {}, {}, {}. {}. Partial={}",
+            counted(s.links_skipped, "link", "links"),
+            counted(s.mounts_skipped, "mount", "mounts"),
+            counted(s.special_skipped, "special file", "special files"),
+            counted(s.errors, "error", "errors"),
+            summary.partial
         )?;
         for (title, rows) in [("Contents", children), ("Largest files", largest)] {
             writeln!(out, "\n{title}\n     On disk      Logical   Path")?;
@@ -272,8 +279,8 @@ fn disk(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
         if let Some(set) = groups {
             writeln!(
                 out,
-                "\n{} verified groups, {} changed or unreadable",
-                set.groups.len(),
+                "\n{}, {} changed or unreadable",
+                counted(set.groups.len(), "verified group", "verified groups"),
                 set.unreadable_or_changed
             )?;
             for group in set.groups.iter().take(top) {
@@ -349,9 +356,10 @@ fn apps(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
             }
         }
         if failed > 0 {
-            inventory
-                .notes
-                .push(format!("Could not measure {failed} entries"));
+            inventory.notes.push(format!(
+                "Could not measure {}",
+                counted(failed, "entry", "entries")
+            ));
         }
     }
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -387,8 +395,10 @@ fn apps(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
             out,
             "    Reported      On disk  First       Updated     Last used    Source          Name"
         )?;
-        let display =
-            |d: &Option<apps::Evidence>| d.as_ref().map_or_else(|| "—".into(), |e| date(e.unix));
+        let display = |d: &Option<apps::Evidence>| {
+            d.as_ref()
+                .map_or_else(|| "—".into(), apps::Evidence::display_date)
+        };
         for p in &inventory.programs {
             let measured = p.measured.as_ref().map_or_else(
                 || "—".into(),
@@ -409,8 +419,9 @@ fn apps(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
         }
         writeln!(
             out,
-            "Showing {} of {total} matches.",
-            inventory.programs.len()
+            "Showing {} of {}.",
+            inventory.programs.len(),
+            counted(total, "match", "matches")
         )?;
         for note in inventory.notes {
             writeln!(out, "{note}")?;
@@ -511,9 +522,10 @@ fn clean_files(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
     }
     writeln!(
         out,
-        "{} • {} • older than {days} days • showing up to {} files",
+        "{} • {} • older than {} • showing up to {} files",
         root.name,
         label(&tree.root),
+        counted(days, "day", "days"),
         cleanup::MAX_FILES
     )?;
     let Some(plan) = plan else {
@@ -534,15 +546,29 @@ fn clean_files(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
     }
     writeln!(
         out,
-        "{} {}, {} allocated. A move does not immediately free space.",
-        plan.items().len(),
-        if plan.items().len() == 1 {
-            "file"
-        } else {
-            "files"
-        },
+        "{}, {} allocated. A move does not immediately free space.",
+        counted(plan.items().len(), "file", "files"),
         bytes(plan.allocated)
     )?;
+    #[cfg(windows)]
+    if !plan.items().is_empty() {
+        if let Some(reason) = plan.recycle_blocked {
+            writeln!(out, "{reason}")?;
+            if plan.recovery_blocked.is_none() && !recovery {
+                writeln!(
+                    out,
+                    "Review a separate move with piro clean {n} --days {days} --review --recovery"
+                )?;
+            }
+        }
+        if let Some(reason) = plan.recovery_blocked {
+            writeln!(out, "{reason}")?;
+        }
+        if review && plan.destination_blocked(recovery).is_some() {
+            out.flush()?;
+            return Err(invalid("Destination unavailable. No files were moved."));
+        }
+    }
     if !review || plan.items().is_empty() {
         return Ok(0);
     }
@@ -565,6 +591,8 @@ fn clean_files(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
         out,
         "Move the listed files to {destination}? Close affected apps first."
     )?;
+    #[cfg(windows)]
+    let offer_recovery = !recovery && plan.recovery_blocked.is_none();
     consent(&token, out)?;
     #[cfg(windows)]
     let result = if recovery {
@@ -576,12 +604,19 @@ fn clean_files(mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {
     let result = plan.recycle(&token)?;
     writeln!(
         out,
-        "Moved {} files. {} skipped.",
-        result.moved,
+        "Moved {}. {} skipped.",
+        counted(result.moved, "file", "files"),
         result.errors.len()
     )?;
     for error in &result.errors {
         writeln!(out, "{}", clean(error))?;
+    }
+    #[cfg(windows)]
+    if offer_recovery && !result.errors.is_empty() {
+        writeln!(
+            out,
+            "After checking the original paths, review Pirogue Recovery separately with piro clean {n} --days {days} --review --recovery"
+        )?;
     }
     Ok(if result.errors.is_empty() { 0 } else { 3 })
 }

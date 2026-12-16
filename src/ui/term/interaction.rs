@@ -122,6 +122,11 @@ impl Tab {
             _ => (),
         }
     }
+    fn select_cell(&self, row: usize, col: usize, edge: Side, begin: Option<SelectionType>) {
+        let (col, edge) = super::script::point(&self.term.display, row, col, edge);
+        self.term.select(row, col, edge, begin);
+    }
+
     pub(super) fn interact(&mut self, ui: &Ui, s: Surface<'_>) {
         let mode = self.term.display.mode;
         let hovered = s.response.contains_pointer();
@@ -177,7 +182,7 @@ impl Tab {
                             self.pointer.reports[button as usize] = true;
                         } else if button == 0 {
                             self.pointer.selecting = true;
-                            self.term.select(
+                            self.select_cell(
                                 y,
                                 x,
                                 side,
@@ -205,13 +210,13 @@ impl Tab {
                         } else {
                             None
                         };
-                        self.term.select(y, x, side, ty);
+                        self.select_cell(y, x, side, ty);
                     }
                 }
                 Event::PointerMoved(pt) => {
                     let (x, y, side) = cell(*pt);
                     if self.pointer.selecting {
-                        self.term.select(y, x, side, None);
+                        self.select_cell(y, x, side, None);
                     } else if (hovered || self.pointer.reports.contains(&true))
                         && self.pointer.previous != Some((x, y))
                     {
@@ -283,7 +288,7 @@ impl Tab {
             if delta != 0 {
                 self.term.scroll(Scroll::Delta(delta));
                 let (x, y, side) = cell(pt);
-                self.term.select(y, x, side, None);
+                self.select_cell(y, x, side, None);
                 ui.ctx().request_repaint_after(Duration::from_millis(55));
             }
         }

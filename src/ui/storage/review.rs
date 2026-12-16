@@ -1,4 +1,7 @@
 //! Explicit review is the only route from selection to a file operation.
+#[cfg(all(test, windows))]
+mod tests;
+
 use crate::ui::{
     icon::Icon,
     style::{Paint, mono, strong},
@@ -15,7 +18,7 @@ use pirogue::{
         Id, Scan,
         cleanup::{Outcome, Plan},
     },
-    files::{bytes, clean, date, label},
+    files::{bytes, clean, counted, date, label},
     job::Job,
 };
 use std::{sync::Arc, time::Duration};
@@ -119,6 +122,8 @@ impl Review {
         let answer = egui::Modal::new("file-review".into()).show(ctx, |ui| {
             let height = ctx.content_rect().height();
             ui.set_width((ctx.content_rect().width() - 64.).min(668.));
+            // Keep overflow discoverable even when the pointer is elsewhere.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
             if self.busy() {
                 w::busy(ui, p, "Applying the confirmed operation…");
                 return;
@@ -145,7 +150,7 @@ impl Review {
 
     fn plan_panel(&mut self, ui: &mut Ui, p: Paint, height: f32, cancel: &mut bool) {
         let Some(plan) = &self.plan else { return };
-        w::title(ui, p, "Review cleanup");
+        let heading = ui.scope(|ui| w::title(ui, p, "Review cleanup")).response;
         ui.label(format!(
             "{}   ·   {} on disk   ·   {} logical   ·   {} skipped",
             file_count(plan.items().len()),
@@ -179,9 +184,23 @@ impl Review {
             plan.token().to_string(),
             "Move owned files to your home Trash on the same filesystem. Use the desktop Trash to restore them or release space.",
         );
-        w::caption(ui, p, help);
-        egui::ScrollArea::vertical()
-            .max_height((height - 290.).clamp(68., 350.))
+        #[cfg(windows)]
+        let blocked = plan.destination_blocked(self.win.store);
+        #[cfg(target_os = "linux")]
+        let blocked: Option<&str> = None;
+        if let Some(reason) = blocked {
+            ui.colored_label(p.amber, reason);
+            #[cfg(windows)]
+            if !self.win.store && plan.recovery_blocked.is_none() {
+                w::caption(ui, p, "Choose Pirogue Recovery to review a separate move.");
+            }
+        } else {
+            w::caption(ui, p, help);
+        }
+        let max_height = (height - 290.).clamp(68., 350.);
+        let list = egui::ScrollArea::vertical()
+            .min_scrolled_height(max_height)
+            .max_height(max_height)
             .show(ui, |ui| {
                 ui.set_max_width((ui.available_width() - 12.).max(100.));
                 for item in plan.items() {
@@ -197,7 +216,16 @@ impl Review {
                     ui.colored_label(p.amber, format!("Skipped   {}", clean(err)));
                 }
             });
-        if plan.items().is_empty() {
+        if list.content_size.y > list.inner_rect.height() + 1. {
+            ui.painter().text(
+                egui::pos2(ui.max_rect().right() - 4., heading.rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "Scroll to review",
+                strong(13.),
+                p.secondary,
+            );
+        }
+        if plan.items().is_empty() || blocked.is_some() {
             *cancel = w::action(ui, p, Icon::Back, "Back to selection", Tone::Normal).clicked();
             return;
         }
@@ -348,11 +376,7 @@ impl Review {
     }
 }
 fn file_count(n: usize) -> String {
-    if n == 1 {
-        "1 file".into()
-    } else {
-        format!("{n} files")
-    }
+    counted(n, "file", "files")
 }
 
 fn result_panel(ui: &mut Ui, p: Paint, result: &Outcome, verb: &str, height: f32) -> bool {
@@ -410,6 +434,7 @@ fn confirmed(
         ui.monospace(token);
         ui.add(
             egui::TextEdit::singleline(answer)
+                .id(egui::Id::new("cleanup-code"))
                 .font(mono(14.))
                 .char_limit(24)
                 .desired_width(160.),

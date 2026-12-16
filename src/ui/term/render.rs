@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 use pirogue::terminal::{Display, Palette, Size};
 use std::{collections::HashMap, sync::Arc};
+use unicode_normalization::UnicodeNormalization;
 
 fn color(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb.r, rgb.g, rgb.b)
@@ -39,6 +40,7 @@ pub(super) struct Renderer {
     marker: Option<Arc<Galley>>,
     theme: Option<Theme>,
     columns: usize,
+    literal: bool,
     glyphs: HashMap<(char, bool), Arc<Galley>>,
     rows: Vec<Option<Arc<Galley>>>,
 }
@@ -64,12 +66,14 @@ impl Renderer {
             .is_none_or(|a| !Arc::ptr_eq(a, &marker))
             || self.theme != Some(g.p.name)
             || self.columns != cols
+            || self.literal != super::script::literal(d.mode)
             || self.glyphs.len() > 4096
         {
             self.glyphs.clear();
             self.rows.clear();
             self.theme = Some(g.p.name);
             self.columns = cols;
+            self.literal = super::script::literal(d.mode);
             self.marker = Some(marker.clone());
         }
         self.rows.resize(d.lines.len(), None);
@@ -91,6 +95,7 @@ impl Renderer {
             }
         }
         if let Some((row, col, shape)) = d.cursor {
+            let (col, _) = super::script::point(d, row, col, alacritty_terminal::index::Side::Left);
             let ink = color(g.palette.get(&d.colors, NamedColor::Cursor as usize));
             let r = Rect::from_min_size(
                 g.rect.min + vec2(col as f32 * g.cell.x, row as f32 * g.cell.y),
@@ -133,18 +138,23 @@ impl Renderer {
         marker: &Arc<Galley>,
     ) -> Arc<Galley> {
         let row = &d.lines[r];
+        let visual = super::script::VisualRow::new(row, d.mode);
+        // Egui centres separate font faces by their own line heights. Anchor
+        // every run in this grid to the baseline of the regular mono face.
+        let regular = &marker.rows[0];
+        let baseline = (g.cell.y - marker.size().y) * 0.5 + regular.pos.y + regular.glyphs[0].pos.y;
         let mut mesh = Mesh::default();
         let size = vec2(g.cell.x * row.len() as f32, g.cell.y);
         let mut start = 0;
         let mut last = bg;
         let mut n = 0;
-        for (c, cell) in row.iter().enumerate() {
+        for (c, (source, cell, _)) in visual.iter().enumerate() {
             let mut fill = if cell.flags.contains(Flags::INVERSE) {
                 color(g.palette.resolve(&d.colors, cell.fg, cell.flags))
             } else {
                 color(g.palette.resolve(&d.colors, cell.bg, Flags::empty()))
             };
-            if d.selected(r, c) {
+            if d.selected(r, source) {
                 fill = mix(g.p.base, g.p.accent, 0.36);
             }
             if fill != last {
@@ -165,7 +175,7 @@ impl Renderer {
         let vertex_start = mesh.vertices.len();
         mesh.reserve_vertices(4 * n);
         mesh.reserve_triangles(2 * n);
-        for (c, cell) in row.iter().enumerate() {
+        for (c, (source, cell, ch)) in visual.iter().enumerate() {
             let flags = cell.flags;
             if flags.intersects(
                 Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER,
@@ -173,7 +183,7 @@ impl Renderer {
             {
                 continue;
             }
-            let fg = if d.selected(r, c) {
+            let fg = if d.selected(r, source) {
                 g.p.text
             } else if flags.contains(Flags::INVERSE) {
                 color(g.palette.resolve(&d.colors, cell.bg, Flags::empty()))
@@ -192,18 +202,18 @@ impl Renderer {
             if cell.c != ' ' && !block(&mut mesh, cell_rect, cell.c, fg) {
                 let style = Glyph {
                     bounds: cell_rect,
+                    baseline,
                     flags,
                     fg,
                 };
-                self.glyph(&mut mesh, g, cell.c, &style);
                 if let Some(marks) = cell.zerowidth() {
-                    for &mark in marks.iter().take(12) {
-                        if !pirogue::files::unsafe_char(mark)
-                            && !matches!(mark, '\u{fe0e}' | '\u{fe0f}')
-                        {
-                            self.glyph(&mut mesh, g, mark, &style);
-                        }
+                    // Compose only for drawing. The PTY and clipboard retain
+                    // the exact input sequence and its original cell width.
+                    for (i, ch) in display_cluster(ch, marks).enumerate() {
+                        self.glyph(&mut mesh, g, ch, &style, i > 0);
                     }
+                } else {
+                    self.glyph(&mut mesh, g, ch, &style, false);
                 }
             }
             if flags.intersects(Flags::STRIKEOUT | Flags::ALL_UNDERLINES) {
@@ -240,7 +250,7 @@ impl Renderer {
         Arc::new(result)
     }
 
-    fn glyph(&mut self, mesh: &mut Mesh, g: &Grid<'_>, ch: char, style: &Glyph) {
+    fn glyph(&mut self, mesh: &mut Mesh, g: &Grid<'_>, ch: char, style: &Glyph, mark: bool) {
         let bold = style.flags.contains(Flags::BOLD);
         let glyph = self.glyphs.entry((ch, bold)).or_insert_with(|| {
             let face = if bold {
@@ -254,14 +264,32 @@ impl Renderer {
         let Some(row) = glyph.rows.first() else {
             return;
         };
-        let scale = glyph.pixels_per_point;
-        let shift = style.bounds.center().to_vec2() - glyph.size() / 2. + row.pos.to_vec2();
-        let shift = (shift * scale).round() / scale;
+        let Some(first) = row.glyphs.first() else {
+            return;
+        };
         let m = &row.visuals.mesh;
+        if m.vertices.is_empty() {
+            return;
+        }
+        let scale = glyph.pixels_per_point;
+        let ink = row.visuals.mesh_bounds;
+        // A combining mark has no advance. Anchor its ink, not its origin.
+        // A fallback face can also be wider than a single terminal cell.
+        let fit = ink.width() > style.bounds.width() + 1.;
+        let x = if mark || fit {
+            ink.center().x
+        } else {
+            glyph.size().x * 0.5 - row.pos.x
+        };
+        let shift = vec2(style.bounds.center().x - x, style.baseline - first.pos.y);
+        let shift = (shift * scale).round() / scale;
         let offset = mesh.vertices.len() as u32;
         mesh.indices.extend(m.indices.iter().map(|&i| i + offset));
         mesh.vertices.extend(m.vertices.iter().map(|&v| {
             let mut out = v;
+            if fit {
+                out.pos.x = x + (out.pos.x - x) * (style.bounds.width() / ink.width());
+            }
             out.pos += shift;
             if style.flags.contains(Flags::ITALIC) {
                 out.pos.x += 0.14 * (g.cell.y * 0.64 - out.pos.y);
@@ -272,8 +300,19 @@ impl Renderer {
     }
 }
 
+fn display_cluster(base: char, marks: &[char]) -> impl Iterator<Item = char> {
+    std::iter::once(base)
+        .chain(
+            marks.iter().take(12).copied().filter(|&c| {
+                !pirogue::files::unsafe_char(c) && !matches!(c, '\u{fe0e}' | '\u{fe0f}')
+            }),
+        )
+        .nfc()
+}
+
 struct Glyph {
     bounds: Rect,
+    baseline: f32,
     flags: Flags,
     fg: Color32,
 }
@@ -345,4 +384,69 @@ fn block(mesh: &mut Mesh, r: Rect, ch: char, color: Color32) -> bool {
     }
     mesh.add_colored_rect(rect, color);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combining_marks_compose_for_display_and_stay_bounded() {
+        assert_eq!(display_cluster('e', &['\u{301}']).collect::<String>(), "é");
+        assert_eq!(display_cluster('o', &['\u{323}']).collect::<String>(), "ọ");
+        assert_eq!(
+            display_cluster('q', &['\u{307}']).collect::<String>(),
+            "q\u{307}"
+        );
+        assert_eq!(
+            display_cluster('a', &['\u{200d}', '\u{202e}', '\x1b']).collect::<String>(),
+            "a"
+        );
+        assert!(display_cluster('q', &['\u{300}'; 8192]).count() <= 13);
+    }
+
+    #[test]
+    fn both_weights_have_script_fallbacks_and_share_the_same_baseline() {
+        use eframe::egui::{Context, LayerId, RawInput};
+        let ctx = Context::default();
+        crate::ui::style::fonts(&ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(LayerId::background());
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(720., 480.));
+            let p = Theme::Bayou.paint();
+            for points in [12., 16., 23.] {
+                let (_, cell) = dimensions(&painter, rect, points);
+                let palette = p.palette();
+                let grid = Grid {
+                    painter: &painter,
+                    cell,
+                    rect,
+                    points,
+                    p,
+                    palette: &palette,
+                };
+                let mut renderer = Renderer::default();
+                for bold in [false, true] {
+                    let font = if bold {
+                        FontId::new(points, FontFamily::Name("bold-mono".into()))
+                    } else {
+                        mono(points)
+                    };
+                    assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "한글שלוםالعربيةفارسی")));
+                    let style = Glyph {
+                        bounds: Rect::from_min_size(Pos2::ZERO, cell),
+                        baseline: 18.,
+                        flags: if bold { Flags::BOLD } else { Flags::empty() },
+                        fg: Color32::WHITE,
+                    };
+                    let mut mesh = Mesh::default();
+                    renderer.glyph(&mut mesh, &grid, 'H', &style, false);
+                    let row = &renderer.glyphs[&('H', bold)].rows[0];
+                    let baseline = row.glyphs[0].pos.y + mesh.vertices[0].pos.y
+                        - row.visuals.mesh.vertices[0].pos.y;
+                    assert!((baseline - style.baseline).abs() < 0.51);
+                }
+            }
+        });
+    }
 }

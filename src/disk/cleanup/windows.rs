@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use windows::Win32::{
-    Foundation::E_ABORT,
+    Foundation::{E_ABORT, ERROR_CANCELLED},
     Storage::FileSystem::{
         FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, GetDriveTypeW,
     },
@@ -87,6 +87,58 @@ pub(super) fn eligible(path: &Path, file: &File) -> io::Result<()> {
         return Err(invalid("Recycle Bin requires a local fixed drive"));
     }
     Ok(())
+}
+
+const DISABLED: &str = "The Windows Recycle Bin is disabled on this drive.";
+const DECLINED: &str = "Windows declined recycling or the file changed. Check the original path. Pirogue never falls back to permanent deletion.";
+
+/// Advisory deny-only check. A missing Explorer preference is inconclusive.
+/// The shell operation and the pre-delete identity guard remain mandatory.
+pub(super) fn recycle_blocked(path: &Path) -> Option<&'static str> {
+    use windows::Win32::{
+        Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW},
+        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+    };
+    let mut mount = [0u16; 512];
+    let mut volume = [0u16; 64];
+    // SAFETY: both buffers have their full lengths supplied by the bindings.
+    // On success the first call returns a terminated volume mount point in
+    // mount, which stays live and unchanged through the second call.
+    unsafe {
+        GetVolumePathNameW(&HSTRING::from(path.as_os_str()), &mut mount).ok()?;
+        GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume).ok()?;
+    }
+    let name = String::from_utf16(&volume[..volume.iter().position(|&v| v == 0)?]).ok()?;
+    let id = name.strip_prefix(r"\\?\Volume")?.strip_suffix('\\')?;
+    let key = HSTRING::from(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{id}"
+    ));
+    let mut flag = 0u32;
+    let mut len = size_of_val(&flag) as u32;
+    // SAFETY: the predefined registry key is borrowed. Both names are
+    // NUL-terminated and RegGetValueW may write only one DWORD and its size.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            windows::core::w!("NukeOnDelete"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut flag).cast()),
+            Some(&mut len),
+        )
+        .ok()
+        .ok()?;
+    }
+    (flag != 0).then_some(DISABLED)
+}
+
+fn shell_error(e: windows::core::Error) -> io::Error {
+    if e.code() == E_ABORT || e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+        io::Error::other(DECLINED)
+    } else {
+        io::Error::other(format!("Windows could not recycle this file. {e}"))
+    }
 }
 
 struct Apartment;
@@ -231,6 +283,10 @@ impl IFileOperationProgressSink_Impl for RecycleGuard_Impl {
 }
 
 pub(super) fn recycle(item: &Item, _file: &File) -> io::Result<()> {
+    // A preference may change after the plan was reviewed.
+    if let Some(reason) = recycle_blocked(&item.path) {
+        return Err(invalid(reason));
+    }
     let path = item
         .path
         .to_str()
@@ -260,12 +316,12 @@ pub(super) fn recycle(item: &Item, _file: &File) -> io::Result<()> {
             recycled: recycled.clone(),
         }
         .into();
-        op.DeleteItem(&shell, &sink)?;
-        op.PerformOperations()?;
-        if op.GetAnyOperationsAborted()?.as_bool() || !recycled.load(Ordering::Acquire) {
-            return Err(io::Error::other(
-                "Recycle Bin did not confirm the operation. Check the original path.",
-            ));
+        op.DeleteItem(&shell, &sink).map_err(shell_error)?;
+        op.PerformOperations().map_err(shell_error)?;
+        if op.GetAnyOperationsAborted().map_err(shell_error)?.as_bool()
+            || !recycled.load(Ordering::Acquire)
+        {
+            return Err(io::Error::other(DECLINED));
         }
     }
     Ok(())
@@ -321,6 +377,13 @@ mod tests {
         }
         assert_eq!(std::fs::read(&fixture)?, b"piro test file");
         Ok(())
+    }
+
+    #[test]
+    fn declined_operations_do_not_expose_opaque_hresult_errors() {
+        for hr in [E_ABORT, HRESULT::from_win32(ERROR_CANCELLED.0)] {
+            assert_eq!(shell_error(hr.into()).to_string(), DECLINED);
+        }
     }
 
     #[test]

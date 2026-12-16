@@ -98,6 +98,17 @@ def verify_program(binary, version):
 
 def verify_tools(folder):
     piro = folder / ("piro" + SUFFIX)
+    desktop = folder / ("pirogue" + SUFFIX)
+    if b"--profile" not in output(desktop, "--help"):
+        raise ValueError("Missing desktop usage")
+    error = subprocess.run([desktop, "--invalid-option"], capture_output=True, timeout=15)
+    if error.returncode != 2 or error.stdout or b"pirogue: Unknown option" not in error.stderr:
+        raise ValueError("Unexpected desktop usage error")
+    child, expected = ("cmd /d /c 'exit -1073741819'", 255) if WINDOWS else ("sh -c 'exit 37'", 37)
+    chain = subprocess.run([piro, "shell", "-c", child + " && echo CONTINUED"],
+                           cwd=folder, capture_output=True, timeout=15)
+    if chain.returncode != expected or chain.stdout or chain.stderr:
+        raise ValueError("Shell failed to stop a conditional command after a child error")
     with tempfile.TemporaryDirectory(dir=folder) as scratch:
         fixture = Path(scratch) / "local sample.txt"
         fixture.write_bytes(b"one\ntwo needles\n")
@@ -109,10 +120,12 @@ def verify_tools(folder):
             raise ValueError("Storage totals were incorrect")
         if output(piro, "shell", "-c", "echo sample | cat -").strip() != b"sample":
             raise ValueError("Piro pipeline failed")
-        reader, writer = os.pipe()
-        os.close(reader)
-        with os.fdopen(writer, "wb") as sink:
-            subprocess.run([piro, "--help"], stdout=sink, check=True, timeout=15)
+        for exe in (piro, desktop):
+            reader, writer = os.pipe()
+            os.close(reader)
+            with os.fdopen(writer, "wb") as sink:
+                subprocess.run([exe, "--help"], stdout=sink, check=True, timeout=15)
+
 
 def archive(directory, path):
     """Use a flat inventory and check every member against its staged bytes."""

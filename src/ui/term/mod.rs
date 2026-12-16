@@ -1,5 +1,8 @@
 mod interaction;
 mod render;
+mod script;
+#[cfg(test)]
+mod tests;
 
 use crate::ui::{
     icon::Icon,
@@ -118,6 +121,12 @@ impl Tab {
         };
         self.renderer.show(&grid, &mut self.term.display, focused);
         if focused && let Some((r, c, _)) = self.term.display.cursor {
+            let (c, _) = script::point(
+                &self.term.display,
+                r,
+                c,
+                alacritty_terminal::index::Side::Left,
+            );
             let pos = rect.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
             ui.output_mut(|o| {
                 o.ime = Some(egui::output::IMEOutput {
