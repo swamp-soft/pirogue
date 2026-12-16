@@ -90,7 +90,8 @@ fn search_and_space_agree_on_link_and_ignore_rules() {
 
 fn cleanup(root: &Path, folder: &Path, n: impl AsRef<OsStr>) -> Command {
     let mut cmd = command("clean");
-    cmd.env("LOCALAPPDATA", root)
+    cmd.env("HOME", root)
+        .env("LOCALAPPDATA", root)
         .env("XDG_CACHE_HOME", folder)
         .env("TMPDIR", folder)
         .arg(n);
@@ -101,8 +102,14 @@ fn cleanup(root: &Path, folder: &Path, n: impl AsRef<OsStr>) -> Command {
 fn cleanup_without_an_interactive_confirmation_leaves_every_file_in_place() {
     let base = tempfile::tempdir().unwrap();
     let root = base.path();
-    let dir = root.join("Temp");
-    fs::create_dir(&dir).unwrap();
+    // macOS offers ~/Library/Caches before TMPDIR. Both locations must
+    // resolve inside the fixture even if the runner has existing caches.
+    let dir = root.join(if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        "Temp"
+    });
+    fs::create_dir_all(&dir).unwrap();
     let stale = dir.join("disposable-old");
     let fresh = dir.join("new");
     fs::write(&stale, "fixture only").unwrap();

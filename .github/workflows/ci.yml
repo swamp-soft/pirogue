@@ -38,7 +38,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test programs, PTYs and command-line workflows
-        run: cargo test --locked --all-targets
+        run: cargo test --locked --all-targets --no-fail-fast
       - name: Test live tab transfers, paste and close review
         shell: bash
         run: |

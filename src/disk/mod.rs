@@ -306,10 +306,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn sparse_files_preserve_logical_length_and_non_utf8_names() {
-        use std::os::unix::ffi::OsStringExt;
+    fn sparse_files_preserve_logical_length_and_unicode_names() {
         let tmp = tempfile::tempdir().unwrap();
-        let name = OsString::from_vec(vec![b'a', 0xff]);
+        let name = OsString::from("data 水 🛶");
         let f = fs::File::create(tmp.path().join(&name)).unwrap();
         f.set_len(128 << 20).unwrap();
         let tree = scan(tmp.path(), Options::default(), &Control::default()).unwrap();
@@ -317,5 +316,18 @@ mod tests {
         assert_eq!(file.name().as_os_str(), name);
         assert_eq!(file.bytes(Metric::Logical), 128 << 20);
         assert!(file.bytes(Metric::Allocated) < file.bytes(Metric::Logical));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scanner_preserves_non_utf8_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let name = OsString::from_vec(vec![b'a', 0xff]);
+        fs::write(tmp.path().join(&name), b"sample").unwrap();
+        let tree = scan(tmp.path(), Options::default(), &Control::default()).unwrap();
+        let id = tree.children(ROOT).next().unwrap();
+        assert_eq!(tree.node(id).name().as_os_str(), name);
+        assert_eq!(tree.open_file(id).unwrap().metadata().unwrap().len(), 6);
     }
 }
