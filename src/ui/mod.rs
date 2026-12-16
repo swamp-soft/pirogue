@@ -550,20 +550,8 @@ impl Workbench {
                 if workbench_key(i, Key::L) {
                     intent = Some(Intent::Page(Page::Lanes));
                 }
-                for (k, page) in [
-                    Key::Num1,
-                    Key::Num2,
-                    Key::Num3,
-                    Key::Num4,
-                    Key::Num5,
-                    Key::Num6,
-                ]
-                .into_iter()
-                .zip(Page::ALL)
-                {
-                    if workbench_key(i, k) {
-                        intent = Some(Intent::Page(page));
-                    }
+                if let Some(page) = page_shortcut(i) {
+                    intent = Some(Intent::Page(page));
                 }
             });
         }
@@ -677,6 +665,45 @@ impl Workbench {
 
 const ICON: &[u8; 64 * 64 * 4] = include_bytes!(concat!(env!("OUT_DIR"), "/piro.rgba"));
 
+/// Shift can turn a digit into punctuation (e.g. 1 into ! under X11).
+/// Prefer the layout's digit, then the physical number row. Consume only
+/// matching presses so plain Control and AltGr still reach the terminal.
+fn page_shortcut(input: &mut egui::InputState) -> Option<Page> {
+    let page_for = |key| {
+        [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ]
+        .into_iter()
+        .position(|k| k == key)
+        .map(|index| Page::ALL[index])
+    };
+    let mut selected = None;
+    input.events.retain(|event| {
+        if let egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+            && modifiers.shift
+            && !modifiers.alt
+            && (modifiers.ctrl || cfg!(target_os = "macos") && modifiers.mac_cmd)
+            && let Some(page) = page_for(*key).or_else(|| physical_key.and_then(page_for))
+        {
+            selected = Some(page);
+            return false;
+        }
+        true
+    });
+    selected
+}
+
 /// Keep standard Mac tab and window accelerators alongside the portable
 /// Ctrl+Shift bindings. A plain Control key belongs to the child shell.
 fn workbench_key(input: &mut egui::InputState, key: Key) -> bool {
@@ -699,6 +726,30 @@ pub fn app_icon() -> egui::IconData {
 mod header_tests {
     use super::*;
     use egui::{Context, Event, PointerButton, Pos2, RawInput, ViewportId};
+
+    #[test]
+    fn shifted_number_row_selects_pages_and_preserves_terminal_input() {
+        let mut input = egui::InputState::default();
+        let chord = Modifiers::CTRL | Modifiers::SHIFT;
+        let key = |key, physical_key, modifiers| Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            repeat: false,
+        };
+        input.events = vec![
+            key(Key::Num1, None, Modifiers::CTRL),
+            key(Key::Num1, None, chord | Modifiers::ALT),
+            key(Key::Exclamationmark, Some(Key::Num1), chord),
+        ];
+        assert_eq!(page_shortcut(&mut input), Some(Page::Terminal));
+        assert_eq!(input.events.len(), 2);
+        assert_eq!(page_shortcut(&mut input), None);
+        input.events.push(key(Key::Num6, Some(Key::Num1), chord));
+        assert_eq!(page_shortcut(&mut input), Some(Page::Lanes));
+        assert_eq!(input.events.len(), 2);
+    }
 
     fn render_header(
         app: &mut Workbench,

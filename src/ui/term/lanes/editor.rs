@@ -220,80 +220,183 @@ enum Decision {
     Cancel,
 }
 
-impl Board {
-    pub(super) fn dialog(&mut self, ctx: &egui::Context, p: Paint) -> Option<board::Command> {
-        let busy = self.busy();
-        let d = self.dialog.as_mut()?;
-        let mut action = None;
-        let id = egui::Id::new("lane-editor");
-        let r=egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false)).show(ctx,|ui|{
-            ui.set_width((ctx.content_rect().width()-68.).clamp(325.,525.));
-            if busy {ui.disable();}
-            let (title,button,tone)=match d {
-                Dialog::Edit(f)=>(if f.original.is_some(){"Edit lane"}else{"New lane"},"Save lane",Tone::Primary),
-                Dialog::Forget(_)=>("Forget lane?","Forget",Tone::Danger),
-                Dialog::Review(entry,_)=>("Review launch",if entry.lane.session.is_some(){"Resume"}else{"Start"},Tone::Primary),
-            };
-            w::title(ui,p,title);
-            if let Dialog::Edit(f)=d {
-                ui.horizontal(|ui|{
-                    for (i,name) in ["Setup","Budget","Tab color"].into_iter().enumerate(){
-                        if w::switch(ui,p,f.section==i,name).clicked(){f.section=i;}
-                    }
-                });
+impl Dialog {
+    fn heading(&self) -> (&'static str, &'static str, Icon, Tone) {
+        match self {
+            Self::Edit(f) => (
+                if f.original.is_some() {
+                    "Edit lane"
+                } else {
+                    "New lane"
+                },
+                "Save lane",
+                Icon::Check,
+                Tone::Primary,
+            ),
+            Self::Forget(_) => ("Forget lane?", "Forget", Icon::Trash, Tone::Danger),
+            Self::Review(entry, _) => (
+                "Review launch",
+                if entry.lane.session.is_some() {
+                    "Resume"
+                } else {
+                    "Start"
+                },
+                Icon::Play,
+                Tone::Primary,
+            ),
+        }
+    }
+
+    // Keep the buttons still when switching form sections. Confirmations
+    // only need room for the relevant details, with scrolling for long paths.
+    fn body_height(&self, viewport_height: f32) -> f32 {
+        let desired: f32 = match self {
+            Self::Edit(_) => 298.,
+            Self::Forget(_) => 78.,
+            Self::Review(entry, _) => {
+                let mut height = 92.;
+                if entry.lane.client.agent() {
+                    height += 36.;
+                }
+                if entry.status.phase == Phase::Interrupted {
+                    height += 44.;
+                }
+                height
             }
-            ui.spacing_mut().item_spacing.y=5.;
-            let height=(ctx.content_rect().height()-176.).clamp(126.,298.);
-            egui::ScrollArea::vertical().id_salt("lane-form").auto_shrink([false,false])
-                .max_height(height).min_scrolled_height(height).show(ui,|ui|{
-                ui.set_min_height(height);
-                match d {
-                    Dialog::Edit(f)=>f.fields(ui,p),
-                    Dialog::Forget(l)=>{
-                        w::label(ui,p,format!("Remove “{}” from {}?",l.title,l.workspace));
-                        w::caption(ui,p,"This forgets the local lane definition and status. Your files, working folder and client conversation are kept.");
-                    }
-                    Dialog::Review(e,_)=>{
-                        let l=&e.lane;
-                        w::label(ui,p,format!("{}    ·    {}",l.title,l.client.name()));
-                        ui.add(egui::Label::new(egui::RichText::new(label(&l.cwd)).font(mono(13.)).color(p.blue)).wrap());
-                        if let Some(s)=&l.session{
-                            ui.label(format!("Resume exact session  {s}"));
-                        }else if l.client.agent(){
-                            ui.label("Start a new conversation. No existing session is selected.");
-                        }
-                        if e.status.phase==Phase::Interrupted{
-                            ui.colored_label(p.amber,"Previous connection interrupted. Check for surviving jobs before starting another worker.");
-                        }
-                        w::caption(ui,p,"The client runs with your current permissions. Only open a folder you trust.");
+        };
+        desired.min((viewport_height - 176.).max(126.))
+    }
+
+    fn body(&mut self, ui: &mut Ui, p: Paint) {
+        match self {
+            Self::Edit(f) => f.fields(ui, p),
+            Self::Forget(l) => {
+                w::label(ui, p, format!("Remove “{}” from {}?", l.title, l.workspace));
+                w::caption(
+                    ui,
+                    p,
+                    "This forgets the local lane and its status. Your files and client conversation stay in place.",
+                );
+            }
+            Self::Review(e, _) => {
+                let l = &e.lane;
+                w::label(
+                    ui,
+                    p,
+                    format!(
+                        "{}    ·    {}    ·    {}",
+                        l.title,
+                        l.workspace,
+                        l.client.name()
+                    ),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(label(&l.cwd))
+                            .font(mono(13.))
+                            .color(p.blue),
+                    )
+                    .wrap(),
+                );
+                if let Some(session) = &l.session {
+                    ui.label(format!("Resume exact session  {session}"));
+                } else if l.client.agent() {
+                    ui.label("Start a new conversation. No existing session is selected.");
+                }
+                if e.status.phase == Phase::Interrupted {
+                    ui.colored_label(p.amber, "Previous connection interrupted. Check for surviving jobs before starting another worker.");
+                }
+                w::caption(
+                    ui,
+                    p,
+                    "The client runs with your current permissions. Only open a folder you trust.",
+                );
+            }
+        }
+    }
+
+    fn confirm(&mut self) -> Option<Decision> {
+        match self {
+            Self::Forget(l) => Some(Decision::Forget(l.clone())),
+            Self::Review(entry, beside) => Some(Decision::Start(entry.clone(), *beside)),
+            Self::Edit(f) => match f.lane() {
+                Ok(lane) => Some(Decision::Save(
+                    Box::new(lane),
+                    f.original.clone().map(Box::new),
+                )),
+                Err(e) => {
+                    f.error = Some(clean(&e.to_string()));
+                    None
+                }
+            },
+        }
+    }
+
+    fn content(&mut self, ui: &mut Ui, p: Paint, busy: bool) -> Option<Decision> {
+        let viewport = ui.ctx().content_rect();
+        ui.set_width((viewport.width() - 68.).clamp(325., 525.));
+        if busy {
+            ui.disable();
+        }
+        let (title, button, icon, tone) = self.heading();
+        w::title(ui, p, title);
+        if let Self::Edit(f) = self {
+            ui.horizontal(|ui| {
+                for (i, name) in ["Setup", "Budget", "Tab color"].into_iter().enumerate() {
+                    if w::switch(ui, p, f.section == i, name).clicked() {
+                        f.section = i;
                     }
                 }
             });
-            if let Dialog::Edit(f)=d && let Some(e)=&f.error {
-                w::ellipsis(ui,e,strong(13.),p.rose).on_hover_text(e);
+        }
+        ui.spacing_mut().item_spacing.y = 5.;
+        ui.spacing_mut().scroll.floating = false;
+        let height = self.body_height(viewport.height());
+        egui::ScrollArea::vertical()
+            .id_salt("lane-form")
+            .auto_shrink([false, false])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, |ui| {
+                ui.set_min_height(height);
+                self.body(ui, p);
+            });
+        if let Self::Edit(f) = self
+            && let Some(message) = &f.error
+        {
+            w::ellipsis(ui, message, strong(13.), p.rose).on_hover_text(message);
+        }
+        ui.separator();
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if w::action(ui, p, Icon::Close, "Cancel", Tone::Quiet).clicked() {
+                action = Some(Decision::Cancel);
             }
-            ui.separator();
-            ui.horizontal(|ui|{
-                if w::action(ui,p,Icon::Close,"Cancel",Tone::Quiet).clicked(){action=Some(Decision::Cancel);}
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    let icon=match d{Dialog::Forget(_)=>Icon::Trash,Dialog::Review(..)=>Icon::Play,_=>Icon::Check};
-                    if w::action(ui,p,icon,if busy{"Working…"}else{button},tone).clicked(){
-                        action=match d {
-                            Dialog::Forget(l)=>Some(Decision::Forget(l.clone())),
-                            Dialog::Review(e,beside)=>Some(Decision::Start(e.clone(),*beside)),
-                            Dialog::Edit(f)=>match f.lane(){
-                                Ok(lane)=>Some(Decision::Save(Box::new(lane),f.original.clone().map(Box::new))),
-                                Err(e)=>{f.error=Some(clean(&e.to_string()));None}
-                            },
-                        }
-                    }
-                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = if busy { "Working…" } else { button };
+                if w::action(ui, p, icon, text, tone).clicked() {
+                    action = self.confirm();
+                }
             });
         });
-        if !busy && r.should_close() {
-            action = Some(Decision::Cancel);
-        }
-        match action? {
+        action
+    }
+}
+
+impl Board {
+    pub(super) fn dialog(&mut self, ctx: &egui::Context, p: Paint) -> Option<board::Command> {
+        let busy = self.busy();
+        let dialog = self.dialog.as_mut()?;
+        let id = egui::Id::new(("lane-editor", dialog.heading().0));
+        let modal = egui::Modal::new(id)
+            .area(egui::Modal::default_area(id).fade_in(false))
+            .show(ctx, |ui| dialog.content(ui, p, busy));
+        let action = if !busy && modal.should_close() {
+            Decision::Cancel
+        } else {
+            modal.inner?
+        };
+        match action {
             Decision::Save(lane, old) => self.save(old.map(|x| *x), *lane),
             Decision::Forget(lane) => self.remove(*lane),
             Decision::Start(entry, beside) => return Some(board::Command::Start(entry, beside)),

@@ -611,11 +611,17 @@ fn table_view(
         }
         w::cell(ui, sub(r, x, 0., 78., 25.), key, strong(10.5), p.quiet);
     }
-    let row_height = if ui.available_height() < 200. {
-        46.
+    const GAP: f32 = 3.;
+    let available = ui.available_height();
+    // At the minimum window size, fit three complete two-line entries.
+    // Keep the scrollbar in its own gutter clear of the last value.
+    let row_height = if available < 200. {
+        let count = ((available + GAP) / (40. + GAP)).floor().max(1.);
+        ((available + GAP) / count - GAP).clamp(40., 56.)
     } else {
         56.
     };
+    ui.spacing_mut().scroll.floating = false;
     let key_nav =
         ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
     let mut target = None;
@@ -642,14 +648,14 @@ fn table_view(
             }
         });
     }
-    ui.spacing_mut().item_spacing.y = 3.;
+    ui.spacing_mut().item_spacing.y = GAP;
     let mut list = egui::ScrollArea::vertical()
         .id_salt("lane-table-rows")
         .auto_shrink([false, false]);
     if let Some(index) = target {
         action = Some(Action::Pick(rows[index].pick()));
         list = list.vertical_scroll_offset(
-            ((row_height + 3.) * index as f32 - ui.available_height() * 0.42).max(0.),
+            ((row_height + GAP) * index as f32 - ui.available_height() * 0.42).max(0.),
         );
     }
     list.show_rows(ui, row_height, rows.len(), |ui, range| {
