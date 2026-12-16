@@ -15,13 +15,14 @@ import tempfile
 from pathlib import Path
 
 PROGRAMS = ("pirogue", "piro", "hogwatch", "hogwatch-tui")
+HOG_LOGO = "payload/Hogwatch/hogwatch.png"
 DOCUMENTS = (
     "README.md", "SECURITY.md", "THIRD-PARTY-NOTICES.txt",
     "Hogwatch/README.md", "Hogwatch/CHANGELOG.md", "Hogwatch/LICENSE",
     "Hogwatch/THIRD-PARTY-NOTICES.txt", "Hogwatch/agents/AGENTS.md",
     "Hogwatch/themes/README.md", "Hogwatch/themes/template.ini",
 )
-PACKAGE = ("install.py", *("payload/bin/" + name for name in PROGRAMS),
+PACKAGE = ("install.py", HOG_LOGO, *("payload/bin/" + name for name in PROGRAMS),
            *("payload/" + name for name in DOCUMENTS))
 SHORTCUTS = {
     "pirogue": ("Pirogue", "pirogue", "", False),
@@ -87,7 +88,10 @@ def launcher(program, title, arguments, terminal):
         # and also works when the absolute path contains an equals sign.
         require(os.access("/usr/bin/nice", os.X_OK), "Paths containing % need /usr/bin/nice")
         command = "/usr/bin/nice -n 0 -- " + command
-    icon = "utilities-system-monitor" if program.name.startswith("hogwatch") else "utilities-terminal"
+    icon = "utilities-terminal"
+    if program.name.startswith("hogwatch"):
+        # Icon is an ordinary desktop-entry string, not an Exec argument.
+        icon = str(program.parents[2] / HOG_LOGO).replace("\\", "\\\\")
     return (f"[Desktop Entry]\nType=Application\nName={title}\nExec={command}\n"
             f"Terminal={str(terminal).lower()}\nIcon={icon}\nCategories=System;Utility;\n").encode()
 
@@ -119,7 +123,10 @@ def installed(current):
     require(re.fullmatch(r"release-[0-9a-f]{64}", target), "Invalid installation pointer")
     folder = current.parent / target
     directory(folder)
-    contents = {name: read(folder, name) for name in MANAGED}
+    # Pre-logo installations have a smaller fixed inventory. The old
+    # release digest must still verify before we can upgrade or uninstall.
+    contents = {name: read(folder, name) for name in MANAGED
+                if name != HOG_LOGO or exists(folder / name)}
     require(release_name(contents) == target, "Installed files changed. Review them before proceeding.")
     return folder
 
@@ -127,7 +134,7 @@ def installed(current):
 def remove_release(folder):
     # Never walk a user-controlled directory tree or follow a path from a manifest.
     for name in MANAGED:
-        (folder / name).unlink()
+        (folder / name).unlink(missing_ok=name == HOG_LOGO)
     for path in [*(folder / subdir for subdir in reversed(SUBDIRS)), folder]:
         remove_empty(path)
 

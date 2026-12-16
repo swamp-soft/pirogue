@@ -207,6 +207,11 @@ class LinuxTests(unittest.TestCase):
             actual = subprocess.check_output([program], cwd=self.home, env=self.env, timeout=5)
             self.assertEqual(actual.strip(), label.encode())
         self.assertEqual(len(list(self.apps.glob("*.desktop"))), 6)
+        for name in ("hogwatch", "hogwatch-tui"):
+            entry = (self.apps / f"{name}.desktop").read_text("utf8")
+            icon = self.current / "payload/Hogwatch/hogwatch.png"
+            self.assertIn(f"Icon={icon}\n", entry)
+            self.assertTrue(icon.is_file())
 
     def test_reinstall_upgrade_and_uninstall(self):
         self.invoke()

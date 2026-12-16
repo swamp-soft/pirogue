@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 const HELP: &str = "piro   terminal tools
 
   piro shell                 Start the interactive native shell
+  piro paste-image FILE.png   Save a clipboard image to a new local PNG
   piro grep PATTERN [ROOT]    Search regular text files, one hit per line
   piro find PATTERN [ROOT]    Search filenames
     -i  ignore case    -r  regex    --hidden    --no-ignore
@@ -98,6 +99,18 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
         }
         "--version" | "-V" => {
             writeln!(out, "piro {}", env!("CARGO_PKG_VERSION"))?;
+            0
+        }
+        "paste-image" => {
+            let mut args = args;
+            let Some((path, "")) = args.next().filter(|(p, _)| !p.is_empty()) else {
+                return Err(invalid("Usage: piro paste-image FILE.png"));
+            };
+            if args.next().is_some() {
+                return Err(invalid("Choose one new PNG file"));
+            }
+            let (w, h) = crate::terminal::clipboard::save_png(Path::new(path))?;
+            writeln!(out, "Saved {w} × {h} PNG")?;
             0
         }
         "grep" | "find" => grep(cmd, args, &mut out)?,

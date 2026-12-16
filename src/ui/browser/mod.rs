@@ -64,6 +64,12 @@ impl Browser {
         ));
         self.scroll = true;
     }
+    /// Show the requested screenshot without navigating to or listing the
+    /// user's temporary directory. Keep the workbench's working directory.
+    pub(super) fn preview_clipboard(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.viewer = Some(Viewer::open(ctx, path, Mode::Auto));
+        self.wide = true;
+    }
     pub fn receive(&mut self, path: PathBuf) {
         self.dropped = Some(Job::start("check dropped file", move |_| {
             let meta = std::fs::symlink_metadata(&path)?;

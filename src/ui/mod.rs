@@ -94,6 +94,8 @@ impl Workbench {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: crate::Options) -> Self {
         let ctx = &cc.egui_ctx;
         chrome::install(cc, opts.native_frame);
+        #[cfg(windows)]
+        term::paste_key::install(cc);
         style::fonts(ctx);
         opts.theme.apply(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -116,8 +118,13 @@ impl Workbench {
             capture: opts.shot.map(Capture::new),
         };
         if app.page == Page::Terminal {
-            app.terminals
-                .prepare(opts.command, opts.monitor, opts.split);
+            app.terminals.prepare(
+                opts.command,
+                opts.monitor,
+                opts.split,
+                opts.title,
+                opts.qa_close,
+            );
         }
         if app.page == Page::Files && app.pending_file.is_none() {
             app.browser.open(&app.root);
@@ -420,7 +427,7 @@ impl Workbench {
             Page::Apps => self.apps.status(),
             Page::Storage => self.storage.status(),
             Page::Files => self.browser.status(),
-            Page::Terminal => self.terminals.status(rect.width() < 790.),
+            Page::Terminal => self.terminals.status(rect.width() < 900.),
             Page::Search => self.find.status(),
         };
         let text = format!("{os}   /   {summary}");
@@ -465,8 +472,11 @@ impl eframe::App for Workbench {
         self.browser
             .maintenance(frame.gl().map(AsRef::as_ref), self.page == Page::Files);
         self.storage.poll(ctx);
-        if self.storage.busy() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.terminals
+            .guard_window(ctx, self.storage.busy(), self.capture.is_some());
+        let closing = self.terminals.closing();
+        if closing {
+            self.overlay = None;
         }
         if self.page != Page::Terminal {
             self.terminals.hidden();
@@ -504,7 +514,12 @@ impl eframe::App for Workbench {
             .exact_height(48.)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(p.surface))
-            .show(ctx, |ui| self.header(ui, p, &mut intent));
+            .show(ctx, |ui| {
+                if closing {
+                    ui.disable();
+                }
+                self.header(ui, p, &mut intent)
+            });
         egui::TopBottomPanel::bottom("status")
             .exact_height(28.)
             .show_separator_line(false)
@@ -529,32 +544,56 @@ impl eframe::App for Workbench {
                         if terminal { 7 } else { 16 },
                     )),
             )
-            .show(ctx, |ui| match self.page {
-                Page::Apps => self.apps.show(ui, p, &mut intent, self.overlay.is_none()),
-                Page::Files => {
-                    self.browser
-                        .show(ui, p, &mut intent, self.overlay.is_none());
-                    if self.root != self.browser.root {
-                        self.root = self.browser.root.clone();
-                    }
+            .show(ctx, |ui| {
+                if closing {
+                    ui.disable();
                 }
-                Page::Storage => self.storage.show(ui, p, &mut intent),
-                Page::Terminal => self.terminals.show(
-                    ui,
-                    p,
-                    &self.root,
-                    self.overlay.is_some() || intent.is_some(),
-                ),
-                Page::Search => self.find.show(ui, p, &mut intent, self.overlay.is_none()),
+                let active = !closing && self.overlay.is_none();
+                match self.page {
+                    Page::Apps => self.apps.show(ui, p, &mut intent, active),
+                    Page::Files => {
+                        self.browser.show(ui, p, &mut intent, active);
+                        if self.root != self.browser.root {
+                            self.root = self.browser.root.clone();
+                        }
+                    }
+                    Page::Storage => self.storage.show(ui, p, &mut intent),
+                    Page::Terminal => {
+                        self.terminals
+                            .show(ui, p, &self.root, !active || intent.is_some())
+                    }
+                    Page::Search => self.find.show(ui, p, &mut intent, active),
+                }
             });
         if let Some(overlay) = &mut self.overlay
             && overlay.show(ctx, self.theme, &mut intent)
         {
             self.overlay = None;
         }
-        if let Some(event) = intent {
+        if !self.terminals.closing()
+            && let Some(event) = intent
+        {
             self.accept(ctx, event);
         }
+        if !self.terminals.closing()
+            && self.page == Page::Terminal
+            && self.overlay.is_none()
+            && let Some(path) = self.terminals.take_preview()
+        {
+            self.browser.open(&self.root);
+            self.browser.preview_clipboard(ctx, path);
+            self.page = Page::Files;
+            ctx.request_repaint();
+        }
+        self.terminals.confirm_close(ctx, p, self.storage.busy());
+        #[cfg(windows)]
+        term::paste_key::publish(
+            if self.page == Page::Terminal && self.overlay.is_none() && !self.terminals.modal() {
+                self.terminals.paste_target()
+            } else {
+                None
+            },
+        );
         if let Some(capture) = &mut self.capture {
             capture.update(
                 ctx,
@@ -658,6 +697,7 @@ mod header_tests {
             theme: Theme::Bayou,
             profile: pirogue::terminal::Profile::Piro,
             command: None,
+            title: None,
             monitor: None,
             split: None,
             root: PathBuf::new(),
@@ -665,6 +705,7 @@ mod header_tests {
             query: String::new(),
             shot: None,
             qa_overlay: None,
+            qa_close: false,
             size: [900., 540.],
             native_frame: false,
         };

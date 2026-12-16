@@ -14,6 +14,7 @@ pub struct Options {
     theme: Theme,
     profile: Profile,
     command: Option<(PathBuf, Vec<String>)>,
+    title: Option<String>,
     monitor: Option<ui::Monitor>,
     split: Option<bool>,
     root: PathBuf,
@@ -21,8 +22,19 @@ pub struct Options {
     query: String,
     shot: Option<PathBuf>,
     qa_overlay: Option<ui::Overlay>,
+    qa_close: bool,
     size: [f32; 2],
     native_frame: bool,
+}
+
+fn session_title(value: &std::ffi::OsStr) -> io::Result<String> {
+    value
+        .to_str()
+        .filter(|s| !s.chars().any(pirogue::files::unsafe_char))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 48)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Use 1 to 48 printable characters for --title"))
 }
 
 fn parse() -> io::Result<Options> {
@@ -32,6 +44,7 @@ fn parse() -> io::Result<Options> {
         theme: Theme::default(),
         profile: Profile::default(),
         command: None,
+        title: None,
         monitor: None,
         split: None,
         root: std::env::current_dir().or_else(|e| home().ok_or(e))?,
@@ -39,6 +52,7 @@ fn parse() -> io::Result<Options> {
         query: String::new(),
         shot: None,
         qa_overlay: None,
+        qa_close: false,
         size: [1360., 850.],
         native_frame: false,
     };
@@ -62,6 +76,7 @@ fn parse() -> io::Result<Options> {
                 options.page = Page::Terminal;
                 break;
             }
+            "--title" => options.title = Some(session_title(&next()?)?),
             "--split" => {
                 options.split = Some(match next()?.to_str() {
                     Some("vertical") => false,
@@ -108,11 +123,15 @@ fn parse() -> io::Result<Options> {
             }
             "--qa-shot" => options.shot = Some(PathBuf::from(next()?)),
             "--qa-overlay" => {
-                options.qa_overlay = Some(match next()?.to_str() {
-                    Some("commands") => ui::Overlay::Commands,
-                    Some("themes") => ui::Overlay::Theme,
-                    _ => return Err(invalid("Expected --qa-overlay commands or themes")),
-                });
+                if options.qa_overlay.is_some() || options.qa_close {
+                    return Err(invalid("Choose only one --qa-overlay"));
+                }
+                match next()?.to_str() {
+                    Some("commands") => options.qa_overlay = Some(ui::Overlay::Commands),
+                    Some("themes") => options.qa_overlay = Some(ui::Overlay::Theme),
+                    Some("close") => options.qa_close = true,
+                    _ => return Err(invalid("Expected --qa-overlay commands, themes or close")),
+                }
             }
             "--native-frame" => options.native_frame = true,
             "--size" => {
@@ -133,8 +152,11 @@ fn parse() -> io::Result<Options> {
             _ => return Err(invalid(format!("Unknown option: {flag}"))),
         }
     }
-    if options.qa_overlay.is_some() && options.shot.is_none() {
+    if (options.qa_overlay.is_some() || options.qa_close) && options.shot.is_none() {
         return Err(invalid("--qa-overlay requires --qa-shot"));
+    }
+    if options.qa_close && options.page != Page::Terminal {
+        return Err(invalid("Use --qa-overlay close with a terminal"));
     }
     if options.monitor.is_some() && (options.command.is_some() || options.page != Page::Terminal) {
         return Err(invalid("Choose one startup view or command"));
@@ -236,6 +258,7 @@ fn start(worker: bool) -> io::Result<()> {
             return report(
                 "pirogue [--cwd DIR] [--size WIDTHxHEIGHT] [--theme THEME]
   --native-frame   Use the system title bar and borders
+  --title LABEL    Name the window and first terminal tab (up to 48 characters)
   --profile piro|system   --split vertical|horizontal   -e PROGRAM [ARG...]
   --files   --open FILE   --search   --storage   --apps   --query TERMS
   --room   --agent-view   --hardware-view   --display-view   (Hogwatch)
@@ -247,9 +270,15 @@ fn start(worker: bool) -> io::Result<()> {
     }
     let options = parse()?;
     let title = if options.shot.is_some() {
-        "Pirogue · QA"
+        "Pirogue · QA".to_owned()
+    } else if let Some(label) = &options.title {
+        format!("{label} · Pirogue")
+    } else if let Some((program, _)) = &options.command {
+        let name =
+            pirogue::files::clean(&program.file_stem().unwrap_or_default().to_string_lossy());
+        format!("{} · Pirogue", name.chars().take(48).collect::<String>())
     } else {
-        "Pirogue"
+        "Pirogue".to_owned()
     };
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -267,9 +296,32 @@ fn start(worker: bool) -> io::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        title,
+        "Pirogue",
         native,
         Box::new(move |cc| Ok(Box::new(ui::Workbench::new(cc, options)))),
     )
     .map_err(|e| io::Error::other(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_title;
+
+    #[test]
+    fn title_is_bounded_printable_and_trimmed() {
+        for bad in [
+            "",
+            "  ",
+            "bad\nlabel",
+            "abc\u{202e}",
+            "\tlabel",
+            &"a".repeat(49),
+        ] {
+            assert!(session_title(bad.as_ref()).is_err());
+        }
+        assert_eq!(
+            session_title("  Tests · 01  ".as_ref()).unwrap(),
+            "Tests · 01"
+        );
+    }
 }

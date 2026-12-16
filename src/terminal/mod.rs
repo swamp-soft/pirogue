@@ -1,7 +1,10 @@
 //! One Alacritty state machine and a real PTY per tab. The parser never calls
 //! egui. A one-slot notification channel coalesces bursts from all tabs.
+pub mod clipboard;
 mod colors;
+mod recipient;
 pub use colors::Palette;
+pub use recipient::session_programs;
 pub mod input;
 
 use crate::files::{invalid, regular};
@@ -226,6 +229,7 @@ pub struct Terminal {
     state: Arc<FairMutex<Term<Listener>>>,
     proxy: Listener,
     tx: EventLoopSender,
+    child_pid: Option<u32>,
     size: Size,
     pub display: Display,
 }
@@ -303,6 +307,10 @@ impl Terminal {
         };
         let state = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
         let pty = tty::new(&options, size.window(), 0)?;
+        #[cfg(windows)]
+        let child_pid = pty.child_watcher().pid().map(|pid| pid.get());
+        #[cfg(target_os = "linux")]
+        let child_pid = Some(pty.child().id());
         let run = EventLoop::new(state.clone(), proxy.clone(), pty, true, false)?;
         let tx = run.channel();
         let _ = proxy.0.tx.set(tx.clone());
@@ -314,9 +322,14 @@ impl Terminal {
             state,
             proxy,
             tx,
+            child_pid,
             size,
             display: Display::default(),
         })
+    }
+    /// Process created with this PTY. Its identity never comes from terminal output.
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child_pid
     }
     pub fn size(&self) -> Size {
         self.size

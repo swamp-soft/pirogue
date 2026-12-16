@@ -1,4 +1,7 @@
+mod close;
 mod interaction;
+mod paste;
+pub(super) mod paste_key;
 mod render;
 mod script;
 #[cfg(test)]
@@ -34,6 +37,7 @@ struct Tab {
     term: Terminal,
     renderer: Renderer,
     pointer: Pointer,
+    clipboard: paste::Flow,
     error: Option<String>,
     review: Option<String>,
     draft: Option<String>,
@@ -58,7 +62,12 @@ impl Tab {
         enabled: bool,
         split: bool,
     ) {
-        let mut rect = ui.max_rect();
+        let focused =
+            active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
+        self.focus(focused);
+        self.poll_paste(ui.ctx(), focused);
+        self.clipboard.show(ui, p);
+        let mut rect = ui.available_rect_before_wrap();
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
                 if w::tool(ui, p, Icon::Close, "Dismiss").clicked() {
@@ -89,9 +98,6 @@ impl Tab {
         let palette = p.palette();
         self.term.palette(palette);
         self.term.refresh();
-        let focused =
-            active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
-        self.focus(focused);
         if self.draft.is_some()
             && self.term.display.text().contains(" >")
             && let Some(s) = self.draft.take()
@@ -105,7 +111,7 @@ impl Tab {
                 rect,
                 cell,
                 response: &response,
-                focused: active && enabled,
+                focused,
                 enabled,
             },
         );
@@ -223,6 +229,8 @@ impl Pair {
 
 #[derive(Default)]
 struct Startup {
+    title: Option<String>,
+    qa_close: bool,
     command: Option<(PathBuf, Vec<String>)>,
     monitor: Option<Monitor>,
     split: Option<bool>,
@@ -238,7 +246,8 @@ pub struct Tabs {
     pair: Option<Pair>,
     profile: Profile,
     points: f32,
-    closing: Option<u64>,
+    closing: Option<close::Review>,
+    approved_frame: Option<u64>,
     error: Option<String>,
     initialized: bool,
     reveal: bool,
@@ -268,6 +277,7 @@ impl Tabs {
             profile,
             points: 16.,
             closing: None,
+            approved_frame: None,
             error,
             initialized: false,
             reveal: false,
@@ -297,13 +307,26 @@ impl Tabs {
         let Some(tab) = self.tabs.iter().find(|t| t.id == self.active) else {
             return "No open sessions".into();
         };
+        if let Some(message) = tab.clipboard.status() {
+            return if compact {
+                message.into()
+            } else {
+                format!("{}    ·    {message}", tab.name)
+            };
+        }
         let d = &tab.term.display;
         let mode = if tab.term.exited() {
             "Ended"
         } else if d.mode.intersects(TermMode::MOUSE_MODE) {
             "Mouse captured   ·   Shift selects"
         } else if compact {
-            "Ctrl+Shift+T"
+            return format!(
+                "{} × {}    ·    {} pt    ·    {}",
+                tab.term.size().cols,
+                tab.term.size().rows,
+                self.points,
+                tab.name
+            );
         } else {
             "Ctrl+Shift+T   new tab    ·    Ctrl+Shift+D   split"
         };
@@ -317,6 +340,7 @@ impl Tabs {
     }
     pub fn hidden(&mut self) {
         for t in &mut self.tabs {
+            t.clipboard.cancel();
             if t.focus {
                 t.focus(false)
             }
@@ -391,8 +415,12 @@ impl Tabs {
         command: Option<(PathBuf, Vec<String>)>,
         monitor: Option<Monitor>,
         split: Option<bool>,
+        title: Option<String>,
+        qa_close: bool,
     ) {
         self.startup = Startup {
+            title,
+            qa_close,
             command,
             monitor,
             split,
@@ -401,6 +429,8 @@ impl Tabs {
 
     fn start(&mut self, p: Paint, dir: &Path) {
         let Startup {
+            title,
+            qa_close,
             command,
             monitor,
             split,
@@ -419,10 +449,18 @@ impl Tabs {
         } else {
             self.open(p, dir, self.profile, None);
         }
+        if let Some(name) = title
+            && let Some(tab) = self.current()
+        {
+            tab.name = name;
+        }
         if let Some(stacked) = split
             && !self.tabs.is_empty()
         {
             self.open_split(p, dir, stacked);
+        }
+        if qa_close {
+            self.ask_window_close();
         }
     }
     fn add(
@@ -447,6 +485,7 @@ impl Tabs {
                     term,
                     renderer: Renderer::default(),
                     pointer: Pointer::default(),
+                    clipboard: paste::Flow::default(),
                     error: None,
                     review: None,
                     draft,
@@ -468,6 +507,7 @@ impl Tabs {
         }
         if self.active != id {
             if let Some(tab) = self.current() {
+                tab.clipboard.cancel();
                 tab.focus(false);
             }
             self.reveal = true;
@@ -502,15 +542,6 @@ impl Tabs {
                 fraction: 0.5,
                 stacked,
             });
-        }
-    }
-    fn ask_close(&mut self, id: u64) {
-        if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
-            if tab.term.exited() {
-                self.close(id);
-            } else {
-                self.closing = Some(id);
-            }
         }
     }
     fn close(&mut self, id: u64) {
@@ -609,7 +640,10 @@ impl Tabs {
                             .x;
                         // Reserve the close target even for inactive tabs. A
                         // selection change must not slide another tab under the pointer.
-                        let size = vec2((label_width + 69.).clamp(118., 213.), 32.);
+                        // Let a named job use available space while keeping two
+                        // tabs in reach. Width is independent of selection.
+                        let cap = ((list_rect.width() - 3.) * 0.5).clamp(213., 350.);
+                        let size = vec2((label_width + 69.).clamp(118., cap), 32.);
                         let tab = ui.allocate_exact_size(size, Sense::hover()).0;
                         plus = tab.right() + 4.;
                         let end = tab.right() - 29.;
@@ -731,9 +765,10 @@ impl Tabs {
                         }
                     }
                 });
-            if w::tool(ui, p, Icon::Paste, "Paste    Ctrl+Shift+V").clicked() {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            if w::tool(ui, p, Icon::Paste, "Paste text or image    Ctrl+V").clicked()
+                && let Some(t) = self.current()
+            {
+                t.request(ui.ctx(), pirogue::terminal::clipboard::Mode::Paste);
             }
             if w::tool(ui, p, Icon::Copy, "Copy selection    Ctrl+Shift+C").clicked()
                 && let Some(t) = self.current()
@@ -806,24 +841,7 @@ impl Tabs {
         tab.paste(&words);
     }
     fn confirm(&mut self, ctx: &egui::Context, p: Paint) {
-        if let Some(id) = self.closing {
-            let mut yes = false;
-            let mut cancel = false;
-            let res = egui::Modal::new("close-tab".into()).show(ctx, |ui| {
-                ui.set_width(385.);
-                w::title(ui, p, format!("Close session {id}?"));
-                ui.label("This will disconnect the terminal. Running jobs may stop.");
-                ui.horizontal(|ui| {
-                    cancel = w::action(ui, p, Icon::Back, "Keep open", Tone::Quiet).clicked();
-                    yes = w::action(ui, p, Icon::Close, "Close tab", Tone::Danger).clicked();
-                });
-            });
-            if yes {
-                self.close(id);
-            }
-            if cancel || yes || res.should_close() {
-                self.closing = None;
-            }
+        if self.closing.is_some() {
             return;
         }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.review.is_some()) else {

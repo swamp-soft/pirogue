@@ -24,7 +24,7 @@ TOOLS = Path(__file__).resolve().parent
 DOCS = ("README.md", "THIRD-PARTY-NOTICES.txt")
 PIROGUE = (*DOCS, "SECURITY.md", "pirogue", "piro")
 HOGWATCH = (*DOCS, "CHANGELOG.md", "LICENSE", "agents/AGENTS.md", "themes/README.md",
-            "themes/template.ini", "hogwatch", "hogwatch-tui")
+            "themes/template.ini", "hogwatch.png", "hogwatch", "hogwatch-tui")
 PROGRAMS = ("pirogue", "piro", "hogwatch", "hogwatch-tui")
 HELPER = "sensor-helper/hogwatch-sensors.exe"
 MAX_FILE = 64 << 20

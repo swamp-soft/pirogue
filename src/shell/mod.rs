@@ -13,10 +13,31 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use unicode_width::UnicodeWidthChar;
 
-const TOOLS: &[&str] = &["grep", "find", "disk", "apps", "clean", "recovery"];
+const TOOLS: &[&str] = &[
+    "grep",
+    "find",
+    "disk",
+    "apps",
+    "clean",
+    "recovery",
+    "paste-image",
+];
 const BUILTINS: &[&str] = &[
-    "cd", "pwd", "ls", "cat", "echo", "clear", "exit", "help", "grep", "find", "disk", "apps",
-    "clean", "recovery",
+    "cd",
+    "pwd",
+    "ls",
+    "cat",
+    "echo",
+    "clear",
+    "exit",
+    "help",
+    "grep",
+    "find",
+    "disk",
+    "apps",
+    "clean",
+    "recovery",
+    "paste-image",
 ];
 const HELP: &str =
     "Piro shell     Tab completes paths   Ctrl+R searches this session   Ctrl+D exits
@@ -25,6 +46,8 @@ const HELP: &str =
   ls [DIR]   pwd        List files or show the current directory
   cat FILE   echo ...   Read text or print arguments
   clear      exit       Clear the screen or close the shell
+  paste-image FILE.png  Save the clipboard image to a new PNG
+  In Pirogue, paste a screenshot with Ctrl+V to insert a temporary PNG path.
   grep  find  disk  apps  clean  recovery     Built-in tools • piro --help
 
 Run programs by name from PATH or give an explicit path.
@@ -312,6 +335,20 @@ fn program(args: &[String]) -> io::Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn npm_codex(path: PathBuf) -> Option<PathBuf> {
+    if !path.with_extension("cmd").is_file() {
+        return None;
+    }
+    let base = path.parent()?.join("node_modules/@openai/codex");
+    if !base.join("bin/codex.js").is_file() {
+        return None;
+    }
+    let exe = base
+        .join("node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+    exe.is_file().then_some(exe)
+}
+
 /// Resolve an explicit command without implicitly searching the workspace.
 pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
     let path = Path::new(name);
@@ -341,6 +378,15 @@ pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
         }
         meta.is_file().then_some(p)
     })?;
+    // The Windows npm distribution of Codex places a native executable
+    // beside its tools. Keep PATH precedence and pass arguments directly.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if found.is_none()
+        && name.eq_ignore_ascii_case("codex")
+        && let Some(native) = find(npm_codex)?
+    {
+        return Ok(native);
+    }
     // Look for a batch shim only on a miss. Never pass its arguments to
     // cmd.exe automatically, or interpolate unsafe tokens into the hint.
     #[cfg(windows)]
@@ -531,6 +577,25 @@ mod tests {
             }
         }
         assert!(welcome(52).contains("history"));
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn npm_codex_requires_both_the_launcher_and_its_packaged_native_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = dir.path().join("codex");
+        let base = dir.path().join("node_modules/@openai/codex");
+        let exe = base.join(
+            "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+        );
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"test fixture").unwrap();
+        assert_eq!(npm_codex(command.clone()), None);
+        std::fs::write(command.with_extension("cmd"), b"never execute").unwrap();
+        assert_eq!(npm_codex(command.clone()), None);
+        std::fs::create_dir(base.join("bin")).unwrap();
+        std::fs::write(base.join("bin/codex.js"), b"never execute").unwrap();
+        assert_eq!(npm_codex(command), Some(exe));
     }
 
     #[test]

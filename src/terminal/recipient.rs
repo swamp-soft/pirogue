@@ -1,0 +1,282 @@
+//! Identify a session's programs on demand, never from a title, prompt
+//! or escape sequence. This is a routing hint, not an identity credential.
+//! Agent processes receive only the same key as a human would type.
+use super::Profile;
+use std::io;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Client {
+    Shell(Profile),
+    Claude,
+    Codex,
+    Agy,
+    Monitor,
+    Other,
+}
+
+impl Client {
+    pub(super) fn shortcut(self) -> Option<(&'static str, &'static [u8])> {
+        match self {
+            Self::Claude if cfg!(windows) => Some(("Claude Code", b"\x1bv")),
+            Self::Claude => Some(("Claude Code", b"\x16")),
+            Self::Codex => Some(("Codex", b"\x16")),
+            Self::Agy => Some(("agy", b"\x16")),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Recipient {
+    pub client: Client,
+    pid: u32,
+}
+
+struct Process {
+    name: String,
+    children: Vec<u32>,
+}
+
+fn classify(name: &str) -> Option<Client> {
+    let name = name.to_ascii_lowercase();
+    Some(match name.strip_suffix(".exe").unwrap_or(&name) {
+        "claude" => Client::Claude,
+        "codex" => Client::Codex,
+        "agy" => Client::Agy,
+        "hogwatch-tui" | "hogwatch" => Client::Monitor,
+        "piro" | "powershell" | "pwsh" => Client::Shell(Profile::Piro),
+        "cmd" | "bash" | "zsh" | "fish" | "sh" | "dash" => Client::Shell(Profile::System),
+        "node" | "npm" | "npx" | "env" => Client::Other,
+        _ => return None,
+    })
+}
+
+fn identify(root: u32, mut lookup: impl FnMut(u32) -> Option<Process>) -> Recipient {
+    let mut pid = root;
+    let other = Recipient {
+        client: Client::Other,
+        pid: root,
+    };
+    // A native agent can have many tools and servers of its own. Stop there.
+    // Follow only a single chain through known shells and package launchers.
+    for _ in 0..12 {
+        let Some(process) = lookup(pid) else {
+            return other;
+        };
+        let Some(client) = classify(&process.name) else {
+            return Recipient { pid, ..other };
+        };
+        if matches!(client, Client::Shell(_) | Client::Other) {
+            match process.children.as_slice() {
+                [child] if *child != pid => {
+                    pid = *child;
+                    continue;
+                }
+                [] => {}
+                _ => return Recipient { pid, ..other },
+            }
+        }
+        return Recipient { client, pid };
+    }
+    other
+}
+
+pub(super) fn current(root: Option<u32>) -> io::Result<Recipient> {
+    let root = root.ok_or_else(|| io::Error::other("Cannot identify this terminal session"))?;
+    Ok(identify(root, process_lookup()?))
+}
+
+/// A bounded hint for each tab's close dialog. Never use these labels to
+/// decide whether it is safe to disconnect a session. A shell can be busy
+/// even with no children, and a process can disappear during inspection.
+pub fn session_programs(roots: &[Option<u32>]) -> io::Result<Vec<Option<String>>> {
+    let lookup = process_lookup()?;
+    Ok(roots
+        .iter()
+        .map(|root| describe((*root)?, &lookup))
+        .collect())
+}
+
+fn describe(root: u32, lookup: impl Fn(u32) -> Option<Process>) -> Option<String> {
+    let target = identify(root, &lookup);
+    let process = lookup(target.pid)?;
+    let label = |name: &str, pid| {
+        let name: String = crate::files::clean(name).chars().take(48).collect();
+        format!("{name}  ·  PID {pid}")
+    };
+    if target.client == Client::Other
+        && process.children.len() > 1
+        && classify(&process.name).is_some()
+    {
+        // A pipeline or a shell with background jobs has no single target.
+        // Show at most two child names. Never inspect their arguments.
+        let mut names = process
+            .children
+            .iter()
+            .take(2)
+            .map(|&pid| {
+                lookup(pid).map_or_else(|| format!("PID {pid}"), |child| label(&child.name, pid))
+            })
+            .collect::<Vec<_>>();
+        if process.children.len() > 2 {
+            names.push("…".into());
+        }
+        return Some(names.join("    /    "));
+    }
+    Some(label(&process.name, target.pid))
+}
+
+#[cfg(windows)]
+fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
+    use std::collections::HashMap;
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_NO_MORE_FILES},
+        System::Diagnostics::ToolHelp::*,
+    };
+    let mut entries = HashMap::new();
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    // SAFETY: This thread owns the read-only snapshot. The initialized
+    // PROCESSENTRY32W is writable for its declared size during each call.
+    // Copy only bounded executable names and parent IDs, then close once.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(io::Error::other)?;
+        let mut row = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut result = Process32FirstW(snap, &mut row);
+        while result.is_ok() {
+            let len = row
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(row.szExeFile.len());
+            let name = String::from_utf16_lossy(&row.szExeFile[..len]);
+            if !name.eq_ignore_ascii_case("conhost.exe")
+                && !name.eq_ignore_ascii_case("OpenConsole.exe")
+            {
+                entries.insert(row.th32ProcessID, name);
+                children
+                    .entry(row.th32ParentProcessID)
+                    .or_default()
+                    .push(row.th32ProcessID);
+            }
+            result = Process32NextW(snap, &mut row);
+        }
+        let _ = CloseHandle(snap);
+        if let Err(e) = result
+            && e.code() != windows::core::HRESULT::from_win32(ERROR_NO_MORE_FILES.0)
+        {
+            return Err(io::Error::other(e));
+        }
+    }
+    Ok(move |pid| {
+        Some(Process {
+            name: entries.get(&pid)?.clone(),
+            children: children.get(&pid).cloned().unwrap_or_default(),
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
+    use std::io::Read;
+    Ok(|pid: u32| {
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        let mut ids = String::new();
+        std::fs::File::open(format!("/proc/{pid}/task/{pid}/children"))
+            .ok()?
+            .take(128)
+            .read_to_string(&mut ids)
+            .ok()?;
+        Some(Process {
+            name: name.strip_suffix('\n')?.to_owned(),
+            children: ids
+                .split_whitespace()
+                .take(3)
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?,
+        })
+    })
+}
+
+#[cfg(test)]
+mod pty_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(names: &[&str]) -> Client {
+        identify(1, |pid| {
+            Some(Process {
+                name: names.get(pid as usize - 1)?.to_string(),
+                children: if pid as usize == names.len() {
+                    vec![]
+                } else {
+                    vec![pid + 1]
+                },
+            })
+        })
+        .client
+    }
+
+    #[test]
+    fn target_is_tab_local_and_stops_before_agent_tools() {
+        assert_eq!(chain(&["piro.exe"]), Client::Shell(Profile::Piro));
+        assert_eq!(chain(&["bash"]), Client::Shell(Profile::System));
+        assert_eq!(
+            chain(&["piro.exe", "CMD.EXE", "node.exe", "codex.exe", "rg.exe"]),
+            Client::Codex
+        );
+        assert_eq!(chain(&["piro", "claude", "node"]), Client::Claude);
+        assert_eq!(chain(&["agy.exe", "cmd.exe", "claude.exe"]), Client::Agy);
+        assert_eq!(chain(&["piro.exe", "hogwatch-tui.exe"]), Client::Monitor);
+        assert_eq!(chain(&["bash", "vim"]), Client::Other);
+        assert_eq!(chain(&["fake-codex.exe"]), Client::Other);
+        assert_eq!(chain(&["node"]), Client::Other);
+        let many = identify(1, |_| {
+            Some(Process {
+                name: "bash".into(),
+                children: vec![2, 3],
+            })
+        });
+        assert_eq!(many.client, Client::Other);
+    }
+
+    #[test]
+    fn close_labels_show_children_without_trusting_their_text() {
+        let lookup = |pid| {
+            let (name, children) = match pid {
+                1 => ("piro.exe", vec![2]),
+                2 => ("pwsh.exe", vec![3]),
+                3 => ("worker.exe", vec![7, 8]),
+                4 => ("bash", vec![3, 5, 6]),
+                5 => ("\u{202e}bad\nname", vec![]),
+                _ => return None,
+            };
+            Some(Process {
+                name: name.into(),
+                children,
+            })
+        };
+        assert_eq!(describe(1, lookup).unwrap(), "worker.exe  ·  PID 3");
+        let jobs = describe(4, lookup).unwrap();
+        assert!(jobs.contains("worker.exe") && jobs.contains("PID 5") && jobs.ends_with('…'));
+        assert!(!jobs.chars().any(crate::files::unsafe_char));
+        assert!(describe(99, lookup).is_none());
+    }
+
+    #[test]
+    fn paste_keys_are_single_shortcuts_without_enter() {
+        assert_eq!(Client::Codex.shortcut().unwrap().1, b"\x16");
+        assert_eq!(Client::Agy.shortcut().unwrap().1, b"\x16");
+        #[cfg(windows)]
+        assert_eq!(Client::Claude.shortcut().unwrap().1, b"\x1bv");
+        #[cfg(target_os = "linux")]
+        assert_eq!(Client::Claude.shortcut().unwrap().1, b"\x16");
+        assert!(Client::Monitor.shortcut().is_none());
+        assert!(Client::Other.shortcut().is_none());
+    }
+}

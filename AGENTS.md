@@ -11,6 +11,13 @@ test documents to source control.
 - `src/bin/piro.rs` and `src/cli.rs` own synchronous CLI parsing and output.
 - `src/shell/` passes argument tokens to native programs. Keep the system shell
   opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
+  `src/terminal/clipboard.rs` reads clipboard images only after a user gesture.
+  `recipient.rs` follows the child process of the selected PTY. Never infer
+  paste destinations from titles or terminal text. Keep image files local
+  to their originating tab and send only the key to a recognized client.
+  Keep tab and window close confirmation for every live PTY. Use process
+  names only to inform the user. Exercise `--qa-overlay close` together
+  with `--qa-shot` and `--split vertical` for a two-session preview.
 - `src/ui/chrome.rs` handles window controls and native hit tests. Hogwatch
   builds independently with a matching copy under `app/src/ui/`.
 - `src/search.rs` scans with bounded threads and reusable buffers. `src/files.rs`
@@ -84,6 +91,12 @@ Opt-in tests require extra resources. Select each explicitly.
 - `cargo test --locked --bin pirogue desktop_pty_interactions -- --ignored`
   uses a trusted absolute `PIROGUE_TEST_CLI` path to exercise paste, drag-and-drop,
   selection, copy, scrolling and resizing in a private egui context.
+  Run `cargo test --locked --bin pirogue desktop_pty_image -- --ignored`
+  with the same CLI for a quoted PNG, preview, cleanup and focus checks.
+  Both tests use an owned fixture. Never overwrite a user's clipboard for
+  QA. Use a private display server or an isolated Windows window station
+  when exercising OS clipboard providers. A second Windows desktop alone
+  shares its window station's clipboard.
 - `cargo test --locked --test pty real_dashboard -- --ignored` needs
   `HOGWATCH_TEST_BIN` set to a trusted local Hogwatch TUI executable and
   an isolated local app-data or XDG configuration directory.

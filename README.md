@@ -83,6 +83,9 @@ a terminating signal maps to 128 plus its number.
 On Windows, `.\tool.v2` can launch `.\tool.v2.exe`. A batch file needs
 an explicit interpreter. For example, use `cmd /d /c npm --version` for a
 trusted npm shim. Command Prompt applies its own quoting and expansion rules.
+If Windows x64 only has the npm launcher for `codex`, Piro also checks for
+the native Codex executable in the adjacent platform package. It runs that
+executable directly. A native program already on PATH takes precedence.
 
 ## Working in the desktop
 
@@ -93,8 +96,18 @@ window shows the selected page in the title. Use `pirogue --native-frame`
 to let the system supply the title bar and borders instead.
 
 Use **+** beside the tabs to open a shell. Click **×** on a tab or middle-click
-the tab to request closing it. The upper-right **×** closes the whole window.
-Wait for any running storage operation to finish before closing the app.
+the tab to request closing it. The upper-right **×** and Alt+F4 request
+closing the whole window. Pirogue lists live sessions on any page before
+disconnecting them. **Keep open** or Esc cancels. Wait for a running
+storage operation to finish before closing the app.
+
+Give important work a label, for example `pirogue --title "Nightly build"`
+or `pirogue --title "Build tests" -e cargo test`. Put `--title` before `-e`.
+The label appears on the first tab and in the system window switcher.
+The close dialog takes a snapshot of program names and process IDs when
+it opens. Shells can have work of their own, even if no child appears.
+Confirmation covers normal close requests in Pirogue. It cannot keep a job
+alive after a forced termination or protect sessions in other applications.
 
 | Shortcut | Action |
 | --- | --- |
@@ -103,7 +116,9 @@ Wait for any running storage operation to finish before closing the app.
 | Ctrl+Shift+T / Ctrl+Shift+W | Open a tab or request to close the current tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next or previous tab |
 | Ctrl+Shift+D / Ctrl+Shift+E | Toggle side-by-side or stacked panes. Drag the divider to resize |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy a selection or paste. Multiline input opens a review |
+| Ctrl+Shift+C | Copy the terminal selection |
+| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
+| Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |
 | Shift+drag | Select text while a terminal application captures the mouse |
 | Shift+Page Up / Page Down | Scroll one page |
@@ -115,6 +130,39 @@ The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback pe
 Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
 workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
 The themes are `bayou`, `graphite`, `dusk`, `ember`, `oled` and `paper`.
+
+### Pasting a screenshot
+
+Copy a snip with **Win+Shift+S** on Windows or use the screenshot tool on
+your Linux desktop. Focus the intended terminal pane and press **Ctrl+V**.
+The toolbar and right-click **Paste** action work too. Pirogue leaves the
+clipboard alone and never submits a prompt.
+
+| Active program | What to expect |
+| --- | --- |
+| Piro, Command Prompt or Bash | A quoted temporary PNG path at the cursor. Click **Preview** to see the image in Files |
+| [Claude Code](https://code.claude.com/docs/en/interactive-mode) | The app receives Alt+V on Windows or Ctrl+V on Linux |
+| [Codex](https://learn.chatgpt.com/docs/image-inputs?surface=cli) or [agy](https://antigravity.google/docs/cheatsheet/) | The app receives Ctrl+V |
+| A Hogwatch monitoring tab | Paste is blocked to protect management shortcuts |
+
+Check for an attachment in the agent before submitting. It reads the original
+clipboard and controls image support. For a wrapper, a remote session or a
+custom keymap, hold Shift if the app captures the mouse, then right-click
+and choose **Send image shortcut** or **Paste image as PNG path**. A remote
+program may lack access to the local clipboard or local files.
+
+A shell tab keeps its temporary images until it closes normally, even after
+you dismiss the preview. A crash can leave `piro-clip-*.png` files in the
+system temporary directory. Limits are 36 megapixels, 16,384 pixels on either
+side and 32 temporary PNGs or 512 MiB per tab. Switching tabs or typing during
+a pending paste cancels it.
+
+To keep a copy, run `piro paste-image capture.png` or `paste-image capture.png`
+inside Piro. The destination must be new. This also works when a different
+terminal hosting `piro shell` intercepts Ctrl+V. On Linux, clipboard support
+requires X11 or a compatible Wayland data-control session.
+
+### Terminal text
 
 The desktop includes Hangul, Hebrew and Arabic fallback fonts. The primary
 terminal renders Hebrew and Arabic one word at a time, keeping arguments,

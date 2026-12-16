@@ -8,15 +8,15 @@ use egui::{
 };
 use std::time::Instant;
 
-struct Harness<'a> {
-    ctx: Context,
+pub(super) struct Harness<'a> {
+    pub(super) ctx: Context,
     root: &'a Path,
-    tabs: Tabs,
+    pub(super) tabs: Tabs,
     size: egui::Vec2,
 }
 
 impl<'a> Harness<'a> {
-    fn new(root: &'a Path) -> Self {
+    pub(super) fn new(root: &'a Path) -> Self {
         pirogue::initialize_process().unwrap();
         let exe = PathBuf::from(std::env::var_os("PIROGUE_TEST_CLI").unwrap());
         let ctx = Context::default();
@@ -58,11 +58,11 @@ impl<'a> Harness<'a> {
         )
     }
 
-    fn send(&mut self, event: Event) -> FullOutput {
+    pub(super) fn send(&mut self, event: Event) -> FullOutput {
         self.frame(vec![event], vec![])
     }
 
-    fn wait(&mut self, label: &str, ready: impl Fn(&Terminal) -> bool) -> FullOutput {
+    pub(super) fn wait(&mut self, label: &str, ready: impl Fn(&Terminal) -> bool) -> FullOutput {
         let start = Instant::now();
         loop {
             let frame = self.frame(vec![], vec![]);
@@ -78,7 +78,7 @@ impl<'a> Harness<'a> {
     }
 }
 
-fn button(pos: Pos2, pressed: bool) -> Event {
+pub(super) fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -87,7 +87,7 @@ fn button(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
-fn enter() -> Event {
+pub(super) fn enter() -> Event {
     Event::Key {
         key: Key::Enter,
         physical_key: None,
@@ -174,4 +174,87 @@ fn desktop_pty_interactions() {
     h.send(Event::Text("exit".into()));
     h.send(enter());
     h.wait("shell exit", Terminal::exited);
+}
+
+/// Use an owned fixture and real PTY. The system clipboard is never touched.
+#[test]
+#[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
+fn desktop_pty_image() {
+    use pirogue::terminal::clipboard::{Paste, Screenshot};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(dir.path());
+    h.wait("prompt", |term| term.display.text().contains(" >"));
+    let temp = tempfile::Builder::new()
+        .prefix("clip 'safe' & ")
+        .suffix(".png")
+        .tempfile_in(dir.path())
+        .unwrap()
+        .into_temp_path();
+    let pixels = image::RgbaImage::from_pixel(3, 2, image::Rgba([14, 55, 47, 255]));
+    pixels.save(&temp).unwrap();
+    let path = temp.to_path_buf();
+    let word = format!("{} ", input::path_word(Profile::Piro, &path).unwrap());
+    let new_file = || Screenshot {
+        file: tempfile::NamedTempFile::new_in(dir.path())
+            .unwrap()
+            .into_temp_path(),
+        dimensions: (3, 2),
+        thumbnail: pixels.clone(),
+        bytes: 100,
+    };
+    let blocked = new_file();
+    let rejected = blocked.file.to_path_buf();
+    let tab = &mut h.tabs.tabs[0];
+    tab.monitor = Some(Monitor::Agents);
+    tab.deliver(
+        &h.ctx,
+        Ok(Paste::Path {
+            word: word.clone(),
+            shot: blocked,
+        }),
+    );
+    assert!(!rejected.exists());
+    tab.monitor = None;
+    let unfocused = new_file();
+    let refused = unfocused.file.to_path_buf();
+    tab.focus(false);
+    tab.deliver(
+        &h.ctx,
+        Ok(Paste::Path {
+            word: word.clone(),
+            shot: unfocused,
+        }),
+    );
+    assert!(!refused.exists());
+    tab.focus(true);
+    tab.deliver(
+        &h.ctx,
+        Ok(Paste::Path {
+            word,
+            shot: Screenshot {
+                file: temp,
+                dimensions: (3, 2),
+                thumbnail: pixels,
+                bytes: 100,
+            },
+        }),
+    );
+    h.wait("quoted PNG argument", |term| {
+        term.display.text().contains(".png'")
+    });
+    assert!(path.exists());
+    let terminal = h.tabs.tabs[0].term.display.text();
+    assert!(terminal.contains("''safe''"));
+    assert!(!terminal.contains("No executable"));
+    let preview = pos2(105., 74.);
+    h.send(Event::PointerMoved(preview));
+    h.send(button(preview, true));
+    h.send(button(preview, false));
+    assert_eq!(h.tabs.take_preview(), Some(path.clone()));
+    assert_eq!(h.tabs.take_preview(), None);
+    h.size = vec2(560., 420.);
+    h.frame(vec![], vec![]);
+    assert!(path.exists());
+    h.tabs.close(1);
+    assert!(!path.exists());
 }

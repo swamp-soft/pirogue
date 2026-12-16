@@ -2,9 +2,8 @@ use super::Tab;
 use alacritty_terminal::{grid::Scroll, index::Side, selection::SelectionType, term::TermMode};
 use eframe::egui::{
     self, Event, ImeEvent, Key, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
-    ViewportCommand,
 };
-use pirogue::terminal::input;
+use pirogue::terminal::{clipboard::Mode, input};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -25,6 +24,7 @@ pub(super) struct Surface<'a> {
 
 impl Tab {
     pub(super) fn paste(&mut self, text: &str) {
+        self.clipboard.typing();
         // A single line can still contain a sequence of shortcut keys.
         if self.monitor.is_some() {
             self.error =
@@ -67,6 +67,27 @@ impl Tab {
     fn keys(&mut self, ui: &Ui, event: &Event) {
         let mode = self.term.display.mode;
         let m = ui.input(|i| i.modifiers);
+        if matches!(
+            event,
+            Event::Key { pressed: true, .. }
+                | Event::Text(_)
+                | Event::Ime(ImeEvent::Commit(_))
+                | Event::Copy
+                | Event::Cut
+        ) {
+            self.clipboard.typing();
+        }
+        if let Event::Key {
+            key,
+            modifiers,
+            pressed,
+            ..
+        } = event
+            && self.clipboard.key.key(*key, *modifiers, *pressed)
+        {
+            self.request(ui.ctx(), Mode::MissingImage);
+            return;
+        }
         match event {
             Event::Key {
                 key,
@@ -84,9 +105,9 @@ impl Tab {
                     Key::Insert if m.ctrl => {
                         self.copy(ui.ctx());
                     }
-                    Key::Insert if m.shift => {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
-                    }
+                    Key::Insert if m.shift => self.request(ui.ctx(), Mode::Paste),
+                    Key::V if m.ctrl && !m.alt => self.request(ui.ctx(), Mode::Paste),
+                    Key::I if m.ctrl && m.shift && !m.alt => self.request(ui.ctx(), Mode::Image),
                     _ => {
                         if let Some(k) = input::key(*key, m, mode) {
                             self.term.type_bytes(k)
@@ -118,7 +139,10 @@ impl Tab {
                     self.term.type_bytes(vec![24]);
                 }
             }
-            Event::Paste(s) => self.paste(s),
+            Event::Paste(s) => {
+                self.clipboard.key.text();
+                self.paste(s)
+            }
             _ => (),
         }
     }
@@ -193,7 +217,7 @@ impl Tab {
                                 }),
                             );
                         } else if button == 1 {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                            self.request(ui.ctx(), Mode::Paste);
                         }
                     } else if std::mem::take(&mut self.pointer.reports[button as usize]) {
                         // Pair a captured down with its up even after Shift or a drag outside.
@@ -299,8 +323,29 @@ impl Tab {
                     ui.close();
                 }
                 if ui.button("Paste").clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                    self.request(ui.ctx(), Mode::Paste);
                     ui.close();
+                }
+                if self.monitor.is_none() {
+                    if ui.button("Paste image    Ctrl+Shift+I").clicked() {
+                        self.request(ui.ctx(), Mode::Image);
+                        ui.close();
+                    }
+                    if ui.button("Paste image as PNG path").clicked() {
+                        self.request(ui.ctx(), Mode::Path);
+                        ui.close();
+                    }
+                    ui.menu_button("Send image shortcut", |ui| {
+                        for (label, mode) in [
+                            ("Ctrl+V    Codex, agy", Mode::CtrlV),
+                            ("Alt+V    Claude on Windows", Mode::AltV),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.request(ui.ctx(), mode);
+                                egui::Popup::close_all(ui.ctx());
+                            }
+                        }
+                    });
                 }
                 if ui.button("Select all").clicked() {
                     self.term.select_all();
