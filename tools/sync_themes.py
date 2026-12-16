@@ -12,6 +12,9 @@ FILES = [
     ("themes/README.md", "themes/README.md"),
     ("packaging/suite.py", "tools/suite.py"),
     ("packaging/check_docs.py", "tools/check_docs.py"),
+    ("packaging/crate_notices.py", "tools/crate_notices.py"),
+    ("packaging/licenses/objc2-MIT.txt", "tools/licenses/objc2-MIT.txt"),
+    ("packaging/licenses/CC0-1.0.txt", "tools/licenses/CC0-1.0.txt"),
 ]
 
 
