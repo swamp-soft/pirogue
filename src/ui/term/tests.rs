@@ -6,7 +6,7 @@ use egui::{
     CentralPanel, Context, DroppedFile, Event, FullOutput, MouseWheelUnit, OutputCommand,
     PointerButton, Pos2, RawInput,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) struct Harness<'a> {
     pub(super) ctx: Context,
@@ -21,14 +21,14 @@ impl<'a> Harness<'a> {
         let exe = PathBuf::from(std::env::var_os("PIROGUE_TEST_CLI").unwrap());
         let ctx = Context::default();
         style::fonts(&ctx);
-        Theme::Bayou.apply(&ctx);
+        Theme::BAYOU.apply(&ctx);
         let mut tabs = Tabs::new(&ctx, Profile::Piro);
         let term = Terminal::start(
             &exe,
             vec!["shell".into()],
             root,
             tabs.grid,
-            Theme::Bayou.paint().palette(),
+            Theme::BAYOU.paint().palette(),
             tabs.wake.clone(),
         );
         tabs.add(term, root, Profile::Piro, None, "Piro".into(), None);
@@ -52,7 +52,7 @@ impl<'a> Harness<'a> {
             },
             |ctx| {
                 CentralPanel::default().show(ctx, |ui| {
-                    self.tabs.show(ui, Theme::Bayou.paint(), self.root, false);
+                    self.tabs.show(ui, Theme::BAYOU.paint(), self.root, false);
                 });
             },
         )
@@ -257,4 +257,47 @@ fn desktop_pty_image() {
     assert!(path.exists());
     h.tabs.close(1);
     assert!(!path.exists());
+}
+
+#[test]
+#[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
+fn desktop_pty_moves_the_live_session_and_rejects_a_busy_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut from = Harness::new(temp.path());
+    let mut to = Harness::new(temp.path());
+    from.wait("source", |t| t.display.text().contains(" >"));
+    to.wait("destination", |t| t.display.text().contains(" >"));
+    let dest_pid = to.tabs.tabs[0].term.child_pid().unwrap();
+    let id = from.tabs.active;
+    from.tabs.tabs[0].color = Some([30, 90, 150]);
+    from.send(Event::Text("echo earlier".into()));
+    from.send(enter());
+    from.wait("before transfer", |t| {
+        t.display.text().lines().any(|s| s.trim() == "earlier")
+    });
+    let source = &from.tabs.tabs[0].term;
+    let pid = source.child_pid().unwrap();
+    let session = source.session().to_owned();
+
+    to.tabs.edit_tab(to.tabs.active);
+    assert!(!from.tabs.transfer(id, &mut to.tabs, 0));
+    assert!(from.tabs.owns(&session));
+    to.tabs.editor = None;
+    assert!(from.tabs.transfer(id, &mut to.tabs, 0));
+    assert!(from.tabs.tabs.is_empty());
+    drop(from);
+    assert_eq!(to.tabs.tabs.len(), 2);
+    assert_eq!(to.tabs.tabs[0].id, to.tabs.active);
+    assert_eq!(to.tabs.tabs[0].color, Some([30, 90, 150]));
+    assert_eq!(to.tabs.tabs[0].term.child_pid(), Some(pid));
+    assert_eq!(to.tabs.tabs[1].term.child_pid(), Some(dest_pid));
+    assert!(to.tabs.owns(&session));
+    to.send(Event::Text("echo later".into()));
+    to.send(enter());
+    to.wait("after transfer", |t| {
+        let s = t.display.text();
+        ["earlier", "later"]
+            .iter()
+            .all(|&msg| s.lines().any(|l| l.trim() == msg))
+    });
 }

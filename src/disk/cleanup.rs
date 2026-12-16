@@ -4,6 +4,9 @@
 #[cfg(target_os = "linux")]
 #[path = "cleanup/linux.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+#[path = "cleanup/macos.rs"]
+mod platform;
 #[cfg(windows)]
 #[path = "cleanup/windows.rs"]
 mod platform;
@@ -72,6 +75,11 @@ pub fn locations() -> Vec<Location> {
         {
             add("User cache", cache, true);
         }
+        add("Temporary files", std::env::temp_dir(), false);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = home() {
+        add("User caches", home.join("Library/Caches"), true);
         add("Temporary files", std::env::temp_dir(), false);
     }
     locations
@@ -271,7 +279,7 @@ impl Scan {
             hash.update(&item.stamp.modified_ns.to_le_bytes());
             #[cfg(windows)]
             hash.update(&item.stamp.id);
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             hash.update(&item.stamp.id.to_le_bytes());
         }
         plan.token = format!("TRASH {}", &hash.finalize().to_hex()[..10]);

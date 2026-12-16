@@ -95,7 +95,7 @@ pub fn pdf_worker() -> io::Result<bool> {
     Ok(true)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn worker_input() -> io::Result<File> {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     use std::os::fd::AsFd;

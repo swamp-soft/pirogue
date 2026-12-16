@@ -7,10 +7,13 @@ pub mod cli;
 pub mod disk;
 pub mod files;
 pub mod job;
+pub mod lanes;
 pub mod preview;
 pub mod search;
 pub mod shell;
+pub mod state;
 pub mod terminal;
+pub mod themes;
 
 /// Restrict optional library resolution to system DLLs before initializing
 /// graphics, shell integration, terminal services or a COM apartment.

@@ -196,7 +196,9 @@ impl Tab {
             self.clipboard.cancel();
             return;
         }
-        if let Some(request) = paste_key::take(self.id) {
+        if ctx.viewport_id() == egui::ViewportId::ROOT
+            && let Some(request) = paste_key::take(self.id)
+        {
             self.begin(ctx, request);
         }
         let Some(result) = Job::poll(&mut self.clipboard.job) else {

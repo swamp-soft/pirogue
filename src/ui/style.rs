@@ -4,17 +4,14 @@ use eframe::egui::{
 };
 use pirogue::terminal::Palette;
 
-/// One set of tokens covers terminal colors, charts, focus and navigation.
+mod orbit;
+
+use pirogue::themes::{Rgb, catalog};
+
+/// Cheap handle into the immutable per-process palette registry.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub enum Theme {
-    #[default]
-    Bayou,
-    Graphite,
-    Dusk,
-    Ember,
-    Oled,
-    Paper,
-}
+pub struct Theme(usize);
+
 #[derive(Clone, Copy)]
 pub struct Paint {
     pub name: Theme,
@@ -32,6 +29,10 @@ pub struct Paint {
     pub rose: Color,
     pub purple: Color,
     pub tint: Color,
+    pub vram: Color,
+    pub claude: Color,
+    pub agy: Color,
+    pub codex: Color,
 }
 
 pub const fn rgb(n: u32) -> Color {
@@ -59,87 +60,66 @@ pub fn sans(size: f32) -> FontId {
 }
 
 impl Theme {
-    pub const ALL: [Self; 6] = [
-        Self::Bayou,
-        Self::Graphite,
-        Self::Dusk,
-        Self::Ember,
-        Self::Oled,
-        Self::Paper,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Bayou => "Bayou",
-            Self::Graphite => "Graphite",
-            Self::Dusk => "Dusk",
-            Self::Ember => "Ember",
-            Self::Oled => "OLED",
-            Self::Paper => "Paper",
-        }
+    pub const BAYOU: Self = Self(0);
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        (0..catalog().all().len()).map(Self)
     }
+    fn tokens(self) -> &'static pirogue::themes::Theme {
+        &catalog().all()[self.0]
+    }
+    pub fn name(self) -> &'static str {
+        &self.tokens().name
+    }
+    pub fn id(self) -> &'static str {
+        &self.tokens().id
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::all()
+            .find(|t| s.eq_ignore_ascii_case(t.id()))
+            .or_else(|| {
+                // Legacy shortcuts still work. A user-defined file ID has priority.
+                let alias = match s.to_ascii_lowercase().as_str() {
+                    "graphite" => "midnight",
+                    "dusk" => "tokyo-night",
+                    "ember" => "gruvbox",
+                    "paper" => "daylight",
+                    _ => s,
+                };
+                Self::all().find(|t| {
+                    t.id().eq_ignore_ascii_case(alias) || t.name().eq_ignore_ascii_case(alias)
+                })
+            })
+    }
+
     pub fn paint(self) -> Paint {
-        let [
-            base,
-            surface,
-            raised,
-            hover,
-            line,
-            text,
-            secondary,
-            quiet,
-            accent,
-            blue,
-            amber,
-            rose,
-            purple,
-        ] = match self {
-            Self::Bayou => [
-                0x0b1516, 0x101f20, 0x172b2b, 0x213b39, 0x324c49, 0xf3f3de, 0xb6ccbd, 0x8fab9f,
-                0xb9e678, 0x68d8cd, 0xffbd70, 0xff8879, 0xb7adf5,
-            ],
-            Self::Graphite => [
-                0x0f1318, 0x161b22, 0x1c232c, 0x242e39, 0x2c3640, 0xecf1f6, 0xb3bfcc, 0x8e9dad,
-                0x63dfce, 0x77b4ff, 0xf6bd72, 0xff8991, 0xb9a2ff,
-            ],
-            Self::Dusk => [
-                0x141322, 0x1c1b30, 0x26253d, 0x2e2d46, 0x393958, 0xf0eefe, 0xc2c0df, 0xa09dbf,
-                0xc4a5ff, 0x82c7ff, 0xffca87, 0xf894b9, 0x71dccb,
-            ],
-            Self::Ember => [
-                0x191614, 0x221f1c, 0x302a25, 0x3b322b, 0x453c35, 0xf6eee4, 0xcfc1b2, 0xaa9d91,
-                0xffad6b, 0x8fbaff, 0xe2d787, 0xff917d, 0xc3a6f8,
-            ],
-            Self::Oled => [
-                0x000000, 0x06080a, 0x111419, 0x1a1f24, 0x293039, 0xe8edf2, 0xb2bdc8, 0x8c99aa,
-                0xa5dd80, 0x80b6fd, 0xf9c466, 0xff9396, 0xc8a5ff,
-            ],
-            Self::Paper => [
-                0xf6f7f9, 0xffffff, 0xeef2f5, 0xe3e9ef, 0xc7d1db, 0x182633, 0x3d5063, 0x53687b,
-                0x006c63, 0x165997, 0x8b4c09, 0xab2841, 0x644ba3,
-            ],
-        }
-        .map(rgb);
+        let t = self.tokens();
+        let c = |Rgb(r, g, b)| Color::from_rgb(r, g, b);
         Paint {
             name: self,
-            base,
-            surface,
-            raised,
-            hover,
-            line,
-            text,
-            secondary,
-            quiet,
-            accent,
-            blue,
-            amber,
-            rose,
-            purple,
-            tint: mix(surface, accent, 0.13),
+            base: c(t.bg),
+            surface: c(t.panel),
+            raised: c(t.card),
+            hover: c(t.card_hi),
+            line: c(t.border),
+            text: c(t.text),
+            secondary: c(t.text2),
+            quiet: c(t.text3),
+            accent: c(t.gpu),
+            blue: c(t.cpu),
+            amber: c(t.warn),
+            rose: c(t.crit),
+            purple: c(t.ram),
+            tint: c(t.row_sel),
+            vram: c(t.vram),
+            claude: c(t.claude),
+            agy: c(t.agy),
+            codex: c(t.codex),
         }
     }
     pub fn apply(self, ctx: &Context) {
         let p = self.paint();
-        let mut v = if self == Self::Paper {
+        let mut v = if self.tokens().light {
             Visuals::light()
         } else {
             Visuals::dark()
@@ -189,17 +169,29 @@ impl Theme {
 }
 impl Paint {
     pub fn palette(self) -> Palette {
-        let ansi = if self.name == Theme::Paper {
-            [
-                0x161f2a, 0xb62b3d, 0x167141, 0x825700, 0x1b5eb6, 0x8d3d90, 0x006d7f, 0x53616e,
-                0x5a6b7c, 0xb92142, 0x02713a, 0x9e5407, 0x005bc4, 0x773ca5, 0x00737a, 0x6c7682,
-            ]
-        } else {
-            [
-                0x161c23, 0xf18288, 0x84d59a, 0xf4c076, 0x80b5fc, 0xcda6f6, 0x64d4c8, 0xd7dee7,
-                0x909eb0, 0xff9da4, 0xadeda6, 0xffdb93, 0x9bc9ff, 0xdbbdff, 0x8beada, 0xf9fbff,
-            ]
-        };
+        let cyan = mix(self.blue, self.accent, 0.5);
+        let mut ansi = [
+            Color::BLACK,
+            self.rose,
+            self.accent,
+            self.amber,
+            self.blue,
+            self.purple,
+            cyan,
+            self.secondary,
+            self.quiet,
+            self.rose,
+            self.accent,
+            self.amber,
+            self.blue,
+            self.purple,
+            cyan,
+            self.text,
+        ];
+        for color in &mut ansi[9..15] {
+            *color = mix(*color, self.text, 0.34);
+        }
+        let ansi = ansi.map(as_hex);
         Palette::new(
             ansi,
             as_hex(self.text),
@@ -229,6 +221,10 @@ pub fn fonts(ctx: &Context) {
     };
     #[cfg(unix)]
     let roots: Vec<std::path::PathBuf> = [
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts",
+        #[cfg(target_os = "macos")]
+        "/System/Library/Fonts/Supplemental",
         "/usr/share/fonts/truetype/inter",
         "/usr/share/fonts/truetype/dejavu",
         "/usr/share/fonts/truetype/liberation2",
@@ -264,12 +260,14 @@ pub fn fonts(ctx: &Context) {
     let body = load(&[
         "Inter-Regular.ttf",
         "segoeui.ttf",
+        "Arial.ttf",
         "DejaVuSans.ttf",
         "LiberationSans-Regular.ttf",
     ]);
     let head = load(&[
         "Inter-SemiBold.ttf",
         "seguisb.ttf",
+        "Arial Bold.ttf",
         "DejaVuSans-Bold.ttf",
         "LiberationSans-Bold.ttf",
     ]);
@@ -277,6 +275,8 @@ pub fn fonts(ctx: &Context) {
         // Prefer a matched pair. A variable Cascadia file exposes
         // only its default weight to this renderer.
         "consola.ttf",
+        "Andale Mono.ttf",
+        "Menlo.ttc",
         "CascadiaMono.ttf",
         "DejaVuSansMono.ttf",
         "LiberationMono-Regular.ttf",
@@ -289,6 +289,7 @@ pub fn fonts(ctx: &Context) {
     let symbols = load(&["seguisym.ttf", "NotoSansSymbols2-Regular.ttf"]);
     let cjk = load(&[
         "msyh.ttc",
+        "PingFang.ttc",
         "NotoSansCJK-Regular.ttc",
         "NotoSansCJKkr-Regular.otf",
     ]);

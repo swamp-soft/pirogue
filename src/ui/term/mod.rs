@@ -1,11 +1,15 @@
 mod close;
+mod color;
 mod interaction;
+mod lanes;
 mod paste;
 pub(super) mod paste_key;
 mod render;
 mod script;
+mod strip;
 #[cfg(test)]
 mod tests;
+pub(super) mod transfer;
 
 use crate::ui::{
     icon::Icon,
@@ -19,22 +23,21 @@ use eframe::egui::{
 };
 use interaction::{Pointer, Surface};
 use pirogue::{
-    files::{clean, label},
+    files::clean,
     terminal::{Profile, Size, Terminal, input},
 };
 use render::{Grid, Renderer};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 struct Tab {
     id: u64,
     profile: Profile,
     root: PathBuf,
     name: String,
+    color: Option<[u8; 3]>,
     monitor: Option<Monitor>,
     term: Terminal,
+    live: lanes::Live,
     renderer: Renderer,
     pointer: Pointer,
     clipboard: paste::Flow,
@@ -48,7 +51,7 @@ struct Tab {
 impl Tab {
     fn title(&self) -> String {
         if self.term.exited() {
-            format!("{}   ·   ended", self.id)
+            format!("{}  {}  ·  ended", self.id, self.name)
         } else {
             format!("{}  {}", self.id, self.name)
         }
@@ -178,7 +181,7 @@ impl Tab {
             ui.painter().text(
                 rect.left_bottom() + vec2(6., 15.),
                 Align2::LEFT_CENTER,
-                "Session ended    ·    Ctrl+Shift+T opens a new tab",
+                self.exit_label(),
                 strong(13.),
                 p.quiet,
             );
@@ -230,6 +233,8 @@ impl Pair {
 #[derive(Default)]
 struct Startup {
     title: Option<String>,
+    color: Option<[u8; 3]>,
+    qa_tab: bool,
     qa_close: bool,
     command: Option<(PathBuf, Vec<String>)>,
     monitor: Option<Monitor>,
@@ -237,15 +242,19 @@ struct Startup {
 }
 
 pub struct Tabs {
+    pub(super) movement: transfer::Movement,
     startup: Startup,
+    board: lanes::Board,
     grid: Size,
     wake: crossbeam_channel::Sender<()>,
+    surface: std::sync::Arc<std::sync::Mutex<egui::ViewportId>>,
     tabs: Vec<Tab>,
     active: u64,
     next: u64,
     pair: Option<Pair>,
     profile: Profile,
     points: f32,
+    editor: Option<color::Editor>,
     closing: Option<close::Review>,
     approved_frame: Option<u64>,
     error: Option<String>,
@@ -254,33 +263,52 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    #[cfg(test)]
     pub fn new(ctx: &egui::Context, profile: Profile) -> Self {
+        Self::new_in(ctx, profile, ctx.viewport_id())
+    }
+    pub fn new_in(ctx: &egui::Context, profile: Profile, window: egui::ViewportId) -> Self {
         let (wake, rx) = crossbeam_channel::bounded(1);
+        let surface = std::sync::Arc::new(std::sync::Mutex::new(window));
+        let recipient = surface.clone();
         let ctx = ctx.clone();
         let error = std::thread::Builder::new()
             .name("pty-notify".into())
             .spawn(move || {
                 while rx.recv().is_ok() {
-                    ctx.request_repaint();
+                    let id = *recipient.lock().unwrap();
+                    ctx.request_repaint_of(id);
                 }
             })
             .err()
             .map(|e| e.to_string());
         Self {
+            movement: transfer::Movement::default(),
             startup: Startup::default(),
+            board: lanes::Board::default(),
             grid: Size::new(80, 24, 9, 19),
             wake,
+            surface,
             tabs: vec![],
             active: 0,
             next: 1,
             pair: None,
             profile,
             points: 16.,
+            editor: None,
             closing: None,
             approved_frame: None,
             error,
             initialized: false,
             reveal: false,
+        }
+    }
+    pub fn reparent(&mut self, id: egui::ViewportId) {
+        *self.surface.lock().unwrap() = id;
+        self.movement.press = None;
+        for t in &mut self.tabs {
+            t.clipboard.cancel();
+            t.ime.clear();
         }
     }
     fn current(&mut self) -> Option<&mut Tab> {
@@ -347,7 +375,10 @@ impl Tabs {
         }
     }
     pub fn modal(&self) -> bool {
-        self.closing.is_some() || self.tabs.iter().any(|t| t.review.is_some())
+        self.board.modal()
+            || self.editor.is_some()
+            || self.closing.is_some()
+            || self.tabs.iter().any(|t| t.review.is_some())
     }
     pub fn open_here(&mut self, p: Paint, dir: &Path) {
         self.pair = None;
@@ -393,7 +424,16 @@ impl Tabs {
         let terminal = monitor::installed().and_then(|exe| {
             Terminal::start(
                 &exe,
-                vec![view.flag().to_owned()],
+                vec![
+                    view.flag().to_owned(),
+                    "--theme".into(),
+                    if p.name == super::style::Theme::BAYOU {
+                        "hog"
+                    } else {
+                        p.name.id()
+                    }
+                    .into(),
+                ],
                 dir,
                 self.grid,
                 p.palette(),
@@ -415,11 +455,13 @@ impl Tabs {
         command: Option<(PathBuf, Vec<String>)>,
         monitor: Option<Monitor>,
         split: Option<bool>,
-        title: Option<String>,
+        (title, color, qa_tab): (Option<String>, Option<[u8; 3]>, bool),
         qa_close: bool,
     ) {
         self.startup = Startup {
             title,
+            color,
+            qa_tab,
             qa_close,
             command,
             monitor,
@@ -430,11 +472,14 @@ impl Tabs {
     fn start(&mut self, p: Paint, dir: &Path) {
         let Startup {
             title,
+            color,
+            qa_tab,
             qa_close,
             command,
             monitor,
             split,
         } = std::mem::take(&mut self.startup);
+        let count = self.tabs.len();
         if let Some(view) = monitor {
             self.monitor(p, dir, view);
         } else if let Some((exe, args)) = command {
@@ -449,10 +494,17 @@ impl Tabs {
         } else {
             self.open(p, dir, self.profile, None);
         }
-        if let Some(name) = title
-            && let Some(tab) = self.current()
-        {
-            tab.name = name;
+        if self.tabs.len() == count {
+            return;
+        }
+        if let Some(tab) = self.current() {
+            if let Some(name) = title {
+                tab.name = name;
+            }
+            tab.color = color;
+        }
+        if qa_tab {
+            self.edit_tab(self.active);
         }
         if let Some(stacked) = split
             && !self.tabs.is_empty()
@@ -481,8 +533,10 @@ impl Tabs {
                     profile,
                     root: dir.to_path_buf(),
                     name,
+                    color: None,
                     monitor,
                     term,
+                    live: lanes::Live::default(),
                     renderer: Renderer::default(),
                     pointer: Pointer::default(),
                     clipboard: paste::Flow::default(),
@@ -545,10 +599,13 @@ impl Tabs {
         }
     }
     fn close(&mut self, id: u64) {
-        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
-            return;
-        };
-        self.tabs.remove(idx);
+        if let Some(tab) = self.detach(id) {
+            self.board.retire(tab);
+        }
+    }
+    fn detach(&mut self, id: u64) -> Option<Tab> {
+        let idx = self.tabs.iter().position(|t| t.id == id)?;
+        let tab = self.tabs.remove(idx);
         if let Some(pair) = &self.pair
             && pair.ids.contains(&id)
         {
@@ -566,20 +623,24 @@ impl Tabs {
                 .map_or(0, |t| t.id);
         }
         self.reveal = true;
+        Some(tab)
     }
     fn shortcuts(&mut self, ui: &Ui, p: Paint, dir: &Path) {
         ui.input_mut(|i| {
             let cs = Modifiers::CTRL | Modifiers::SHIFT;
-            if i.consume_key(cs, Key::T) {
+            if super::workbench_key(i, Key::R) {
+                self.edit_tab(self.active);
+            }
+            if super::workbench_key(i, Key::T) {
                 self.open(p, dir, self.profile, None);
             }
-            if i.consume_key(cs, Key::W) {
+            if super::workbench_key(i, Key::W) {
                 self.ask_close(self.active);
             }
-            if i.consume_key(cs, Key::D) {
+            if super::workbench_key(i, Key::D) {
                 self.split(p, dir, false);
             }
-            if i.consume_key(cs, Key::E) {
+            if super::workbench_key(i, Key::E) {
                 self.split(p, dir, true);
             }
             let prev = i.consume_key(cs, Key::Tab);
@@ -589,15 +650,18 @@ impl Tabs {
                 let n = self.tabs.len();
                 self.choose(self.tabs[(idx + if prev { n - 1 } else { 1 }) % n].id);
             }
-            if i.consume_key(Modifiers::CTRL, Key::Plus)
-                || i.consume_key(Modifiers::CTRL, Key::Equals)
-            {
+            let zoom = if cfg!(target_os = "macos") {
+                Modifiers::MAC_CMD
+            } else {
+                Modifiers::CTRL
+            };
+            if i.consume_key(zoom, Key::Plus) || i.consume_key(zoom, Key::Equals) {
                 self.points += 1.;
             }
-            if i.consume_key(Modifiers::CTRL, Key::Minus) {
+            if i.consume_key(zoom, Key::Minus) {
                 self.points -= 1.;
             }
-            if i.consume_key(Modifiers::CTRL, Key::Num0) {
+            if i.consume_key(zoom, Key::Num0) {
                 self.points = 16.;
             }
             if i.modifiers.ctrl && i.raw_scroll_delta.y != 0. {
@@ -607,12 +671,36 @@ impl Tabs {
         });
     }
 
+    fn edit_tab(&mut self, id: u64) {
+        if !self.modal()
+            && let Some(t) = self.tabs.iter().find(|t| t.id == id)
+        {
+            self.editor = Some(color::Editor::new(t, t.live.binding.is_some()));
+        }
+    }
+
+    fn show_editor(&mut self, ctx: &egui::Context, p: Paint) {
+        if self.closing() {
+            self.editor = None;
+        }
+        let Some(edit) = &mut self.editor else { return };
+        if let Some(action) = edit.show(ctx, p, &self.movement.choices) {
+            if let color::Action::Move(to) = action {
+                self.movement.pending = Some(transfer::Request::Move(edit.id, to));
+            } else if let color::Action::Apply(name, value) = action
+                && let Some(t) = self.tabs.iter_mut().find(|t| t.id == edit.id)
+            {
+                self.board.recolor(t, name, value);
+                self.reveal = true;
+            }
+            self.editor = None;
+            ctx.request_repaint();
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut Ui, p: Paint, dir: &Path) {
-        let mut choose = None;
-        let mut close = None;
         let mut split = None;
         let mut new = false;
-        let reveal = std::mem::take(&mut self.reveal);
         let width = ui.available_width();
         let minimal = width < 790.;
         let rect = ui.allocate_exact_size(vec2(width, 35.), Sense::hover()).0;
@@ -622,115 +710,7 @@ impl Tabs {
         strip.max.x = tools.left() - 8.;
         let mut list_rect = strip;
         list_rect.max.x -= 35.;
-        let mut list = w::area(ui, "sessions", list_rect);
-        let mut plus = strip.left();
-        egui::ScrollArea::horizontal()
-            .id_salt("tabstrip")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut list, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    for t in &self.tabs {
-                        let active = t.id == self.active;
-                        let title = t.title();
-                        let label_width = ui
-                            .painter()
-                            .layout_no_wrap(title.clone(), strong(13.), p.text)
-                            .size()
-                            .x;
-                        // Reserve the close target even for inactive tabs. A
-                        // selection change must not slide another tab under the pointer.
-                        // Let a named job use available space while keeping two
-                        // tabs in reach. Width is independent of selection.
-                        let cap = ((list_rect.width() - 3.) * 0.5).clamp(213., 350.);
-                        let size = vec2((label_width + 69.).clamp(118., cap), 32.);
-                        let tab = ui.allocate_exact_size(size, Sense::hover()).0;
-                        plus = tab.right() + 4.;
-                        let end = tab.right() - 29.;
-                        let body = Rect::from_min_max(tab.min, pos2(end, tab.bottom()));
-                        let x = Rect::from_center_size(
-                            pos2(tab.right() - 15., tab.center().y),
-                            vec2(24., 24.),
-                        );
-                        let target = ui.id().with(("tab", t.id));
-                        let select = ui.interact(body, target, Sense::click());
-                        let close_hit = ui.interact(x, target.with("close"), Sense::click());
-                        let hover = select.hovered()
-                            || select.has_focus()
-                            || close_hit.hovered()
-                            || close_hit.has_focus();
-                        let painter = ui.painter();
-                        if active || hover {
-                            painter.rect_filled(tab, 7., if active { p.raised } else { p.surface });
-                        }
-                        let color = if active { p.text } else { p.secondary };
-                        let icon = if t.monitor.is_some() {
-                            Icon::Grid
-                        } else {
-                            Icon::Terminal
-                        };
-                        super::icon::draw(
-                            painter,
-                            icon,
-                            pos2(tab.left() + 17., tab.center().y),
-                            16.,
-                            if t.term.exited() {
-                                p.quiet
-                            } else if active {
-                                p.blue
-                            } else {
-                                color
-                            },
-                        );
-                        let text = Rect::from_min_max(pos2(tab.left() + 32., tab.top()), body.max);
-                        w::cell(ui, text, &title, strong(13.), color);
-                        if close_hit.hovered() || close_hit.has_focus() {
-                            painter.rect_filled(x, 5., p.hover);
-                        }
-                        if hover || active {
-                            super::icon::draw(
-                                painter,
-                                Icon::Close,
-                                x.center(),
-                                14.,
-                                if close_hit.hovered() {
-                                    p.text
-                                } else {
-                                    p.secondary
-                                },
-                            );
-                        }
-                        if reveal && active {
-                            ui.scroll_to_rect(tab, Some(Align::Center));
-                        }
-                        if select.clicked() {
-                            choose = Some(t.id);
-                        }
-                        if select.middle_clicked()
-                            || close_hit.middle_clicked()
-                            || close_hit.clicked()
-                        {
-                            close = Some(t.id);
-                        }
-                        select.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                true,
-                                active,
-                                &title,
-                            )
-                        });
-                        select.on_hover_text(format!(
-                            "{title}\nStarted in {}\nMiddle-click to close",
-                            label(&t.root)
-                        ));
-                        close_hit.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close tab")
-                        });
-                        close_hit.on_hover_text("Close tab    Ctrl+Shift+W");
-                    }
-                });
-            });
+        let plus = self.tab_strip(ui, p, list_rect);
         // Keep + by the final tab and in reach when a long strip scrolls.
         let start = plus.max(strip.left()).min(list_rect.right() + 3.);
         let mut add = w::area(
@@ -754,6 +734,13 @@ impl Tabs {
                     },
                 )
                 .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(false, "New window    Ctrl+Shift+N")
+                        .clicked()
+                    {
+                        self.movement.pending = Some(transfer::Request::New);
+                    }
+                    ui.separator();
                     w::caption(ui, p, "New tab profile");
                     for profile in [Profile::Piro, Profile::System] {
                         if ui
@@ -797,12 +784,6 @@ impl Tabs {
                 }
             }
         });
-        if let Some(id) = choose {
-            self.choose(id);
-        }
-        if let Some(id) = close {
-            self.ask_close(id);
-        }
         if let Some(stacked) = split {
             self.split(p, dir, stacked);
         }
@@ -954,11 +935,9 @@ impl Tabs {
                 if self.active == id {
                     self.grid = tab.term.size();
                 }
-                if tab.term.bell() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(80));
-                }
             }
         }
         self.confirm(ui.ctx(), p);
+        self.show_editor(ui.ctx(), p);
     }
 }

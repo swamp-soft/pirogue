@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod launch;
 mod ui;
 
 use eframe::egui;
@@ -9,12 +10,62 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use ui::{Page, style::Theme};
 
+#[derive(Default)]
+pub struct Launch {
+    new_window: bool,
+    standalone: bool,
+    explicit_theme: bool,
+}
+impl Options {
+    fn at(root: PathBuf) -> Self {
+        Self {
+            launch: Launch::default(),
+            page: Page::Terminal,
+            lane_key: None,
+            workspace: None,
+            theme: Theme::default(),
+            profile: Profile::default(),
+            command: None,
+            title: None,
+            tab_color: None,
+            qa_tab: false,
+            monitor: None,
+            split: None,
+            root,
+            file: None,
+            query: String::new(),
+            shot: None,
+            qa_overlay: None,
+            qa_close: false,
+            size: [1360., 850.],
+            native_frame: false,
+        }
+    }
+    fn window_title(&self) -> String {
+        if self.shot.is_some() {
+            "Pirogue · QA".to_owned()
+        } else if let Some(label) = &self.title {
+            format!("{label} · Pirogue")
+        } else if let Some((program, _)) = &self.command {
+            let name =
+                pirogue::files::clean(&program.file_stem().unwrap_or_default().to_string_lossy());
+            format!("{} · Pirogue", name.chars().take(48).collect::<String>())
+        } else {
+            "Pirogue".to_owned()
+        }
+    }
+}
 pub struct Options {
+    launch: Launch,
     page: Page,
+    lane_key: Option<String>,
+    workspace: Option<String>,
     theme: Theme,
     profile: Profile,
     command: Option<(PathBuf, Vec<String>)>,
     title: Option<String>,
+    tab_color: Option<[u8; 3]>,
+    qa_tab: bool,
     monitor: Option<ui::Monitor>,
     split: Option<bool>,
     root: PathBuf,
@@ -39,23 +90,20 @@ fn session_title(value: &std::ffi::OsStr) -> io::Result<String> {
 
 fn parse() -> io::Result<Options> {
     let mut args = std::env::args_os().skip(1);
-    let mut options = Options {
-        page: Page::Terminal,
-        theme: Theme::default(),
-        profile: Profile::default(),
-        command: None,
-        title: None,
-        monitor: None,
-        split: None,
-        root: std::env::current_dir().or_else(|e| home().ok_or(e))?,
-        file: None,
-        query: String::new(),
-        shot: None,
-        qa_overlay: None,
-        qa_close: false,
-        size: [1360., 850.],
-        native_frame: false,
+    let cwd = std::env::current_dir().or_else(|e| home().ok_or(e))?;
+    // Finder can start a bundle in /. Keep terminal invocations and explicit
+    // working directories exact, including a shell deliberately opened at /.
+    #[cfg(target_os = "macos")]
+    let cwd = if cwd == std::path::Path::new("/")
+        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::env::var_os("PIROGUE_TAB").is_none()
+        && std::env::current_exe().is_ok_and(|p| p.ends_with("Pirogue.app/Contents/MacOS/pirogue"))
+    {
+        home().unwrap_or(cwd)
+    } else {
+        cwd
     };
+    let mut options = Options::at(cwd);
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| invalid("Expected an option"))?;
         let mut next = || {
@@ -77,6 +125,11 @@ fn parse() -> io::Result<Options> {
                 break;
             }
             "--title" => options.title = Some(session_title(&next()?)?),
+            "--tab-color" => {
+                options.tab_color = Some(pirogue::lanes::parse_color(
+                    next()?.to_str().unwrap_or_default(),
+                )?)
+            }
             "--split" => {
                 options.split = Some(match next()?.to_str() {
                     Some("vertical") => false,
@@ -92,6 +145,20 @@ fn parse() -> io::Result<Options> {
                     _ => ui::Monitor::Displays,
                 });
                 options.page = Page::Terminal;
+            }
+            "--lanes" => options.page = Page::Lanes,
+            "--lane" => {
+                let id = next()?;
+                options.lane_key = Some(pirogue::lanes::key(id.to_str().unwrap_or_default())?);
+                options.page = Page::Lanes;
+            }
+            "--workspace" => {
+                let v = session_title(&next()?)?;
+                if v.chars().count() > 40 {
+                    return Err(invalid("Use 1–40 characters for the workspace"));
+                }
+                options.workspace = Some(v);
+                options.page = Page::Lanes;
             }
             "--apps" => options.page = Page::Apps,
             "--files" => options.page = Page::Files,
@@ -115,25 +182,33 @@ fn parse() -> io::Result<Options> {
                 }
             }
             "--theme" => {
+                options.launch.explicit_theme = true;
                 let theme = next()?;
-                options.theme = Theme::ALL
-                    .into_iter()
-                    .find(|t| theme.eq_ignore_ascii_case(t.name()))
+                options.theme = theme
+                    .to_str()
+                    .and_then(Theme::parse)
                     .ok_or_else(|| invalid("Unknown theme"))?;
             }
             "--qa-shot" => options.shot = Some(PathBuf::from(next()?)),
             "--qa-overlay" => {
-                if options.qa_overlay.is_some() || options.qa_close {
+                if options.qa_overlay.is_some() || options.qa_close || options.qa_tab {
                     return Err(invalid("Choose only one --qa-overlay"));
                 }
                 match next()?.to_str() {
                     Some("commands") => options.qa_overlay = Some(ui::Overlay::Commands),
                     Some("themes") => options.qa_overlay = Some(ui::Overlay::Theme),
                     Some("close") => options.qa_close = true,
-                    _ => return Err(invalid("Expected --qa-overlay commands, themes or close")),
+                    Some("tab") => options.qa_tab = true,
+                    _ => {
+                        return Err(invalid(
+                            "Expected --qa-overlay commands, themes, tab or close",
+                        ));
+                    }
                 }
             }
             "--native-frame" => options.native_frame = true,
+            "--new-window" => options.launch.new_window = true,
+            "--standalone" => options.launch.standalone = true,
             "--size" => {
                 let v = next()?;
                 let (width, height) = v
@@ -152,8 +227,21 @@ fn parse() -> io::Result<Options> {
             _ => return Err(invalid(format!("Unknown option: {flag}"))),
         }
     }
-    if (options.qa_overlay.is_some() || options.qa_close) && options.shot.is_none() {
+    if (options.lane_key.is_some() || options.workspace.is_some()) && options.page != Page::Lanes
+        || options.page == Page::Lanes
+            && (options.split.is_some() || options.monitor.is_some() || options.file.is_some())
+    {
+        return Err(invalid(
+            "Choose a single startup page for --lanes, --lane or --workspace",
+        ));
+    }
+    if (options.qa_overlay.is_some() || options.qa_close || options.qa_tab)
+        && options.shot.is_none()
+    {
         return Err(invalid("--qa-overlay requires --qa-shot"));
+    }
+    if (options.qa_tab || options.tab_color.is_some()) && options.page != Page::Terminal {
+        return Err(invalid("Tab options require the terminal page"));
     }
     if options.qa_close && options.page != Page::Terminal {
         return Err(invalid("Use --qa-overlay close with a terminal"));
@@ -251,35 +339,41 @@ fn start(worker: bool) -> io::Result<()> {
         return pirogue::preview::pdf_worker().map(|_| ());
     }
     if let Some(flag) = std::env::args_os().nth(1) {
+        if flag == "--list-themes" || flag == "--export-theme" {
+            return report(
+                &pirogue::themes::command(&std::env::args_os().skip(1).collect::<Vec<_>>())?,
+                false,
+            );
+        }
         if flag == "--version" || flag == "-V" {
             return report(concat!("pirogue ", env!("CARGO_PKG_VERSION")), false);
         }
         if flag == "--help" || flag == "-h" {
             return report(
                 "pirogue [--cwd DIR] [--size WIDTHxHEIGHT] [--theme THEME]
+  Opens a tab in the calling or most recently active Pirogue window.
+  --new-window     Open another window for live tab moves    Ctrl+Shift+N
+  --standalone     Run an isolated instance
   --native-frame   Use the system title bar and borders
+  --tab-color RRGGBB    Set the first tab color. Right-click any tab to edit it.
   --title LABEL    Name the window and first terminal tab (up to 48 characters)
   --profile piro|system   --split vertical|horizontal   -e PROGRAM [ARG...]
+  --lanes   --workspace NAME   --lane KEY    Review saved lanes without starting them
   --files   --open FILE   --search   --storage   --apps   --query TERMS
   --room   --agent-view   --hardware-view   --display-view   (Hogwatch)
-  Themes    bayou, graphite, dusk, ember, oled, paper
+  --list-themes    --export-theme ID FILE.ini
+  Themes    bayou, midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight
   Ctrl+Shift+P opens commands. Use piro --help for CLI tools.",
                 false,
             );
         }
     }
     let options = parse()?;
-    let title = if options.shot.is_some() {
-        "Pirogue · QA".to_owned()
-    } else if let Some(label) = &options.title {
-        format!("{label} · Pirogue")
-    } else if let Some((program, _)) = &options.command {
-        let name =
-            pirogue::files::clean(&program.file_stem().unwrap_or_default().to_string_lossy());
-        format!("{} · Pirogue", name.chars().take(48).collect::<String>())
-    } else {
-        "Pirogue".to_owned()
+    let host = match launch::route(&options)? {
+        launch::Route::Sent => return Ok(()),
+        launch::Route::Native(host) => host,
     };
+    let title = options.window_title();
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
@@ -298,7 +392,10 @@ fn start(worker: bool) -> io::Result<()> {
     eframe::run_native(
         "Pirogue",
         native,
-        Box::new(move |cc| Ok(Box::new(ui::Workbench::new(cc, options)))),
+        Box::new(move |cc| {
+            let inbox = host.map(|h| h.start(cc.egui_ctx.clone())).transpose()?;
+            Ok(Box::new(ui::Desktop::new(cc, options, inbox)))
+        }),
     )
     .map_err(|e| io::Error::other(e.to_string()))
 }

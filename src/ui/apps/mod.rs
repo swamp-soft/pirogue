@@ -397,7 +397,11 @@ fn manage_label(item: &Program) -> &'static str {
     if !matches!(item.action, apps::Action::Msi(_)) {
         return "Manage in Windows";
     }
-    "Uninstall…"
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else {
+        "Uninstall…"
+    }
 }
 fn detail_line(ui: &mut Ui, p: Paint, key: &str, value: Option<String>, source: Option<&str>) {
     ui.horizontal(|ui| {

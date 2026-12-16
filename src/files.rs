@@ -42,7 +42,7 @@ pub(crate) fn open_enumerated(path: &Path) -> io::Result<(File, u64)> {
         use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
@@ -186,7 +186,7 @@ pub fn roots() -> Vec<PathBuf> {
             }
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     out.push(PathBuf::from("/"));
     out
 }
@@ -202,7 +202,7 @@ pub fn capacity(dir: &Path) -> Option<(u64, u64)> {
         unsafe { GetDiskFreeSpaceExW(&path, Some(&mut available), Some(&mut total), None) }.ok()?;
         Some((available, total))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let stats = rustix::fs::statvfs(dir).ok()?;
         Some((
@@ -249,6 +249,14 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
         assert!(directory(&link).is_err());
         let fifo = tmp.path().join("pipe");
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: NUL-terminated path in our disposable directory stays live for mkfifo.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        }
+        #[cfg(target_os = "linux")]
         rustix::fs::mknodat(
             rustix::fs::CWD,
             &fifo,

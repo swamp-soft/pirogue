@@ -14,6 +14,7 @@ use std::process::{Child, Command, Stdio};
 use unicode_width::UnicodeWidthChar;
 
 const TOOLS: &[&str] = &[
+    "lane",
     "grep",
     "find",
     "disk",
@@ -23,6 +24,7 @@ const TOOLS: &[&str] = &[
     "paste-image",
 ];
 const BUILTINS: &[&str] = &[
+    "lane",
     "cd",
     "pwd",
     "ls",
@@ -45,10 +47,10 @@ const HELP: &str =
   cd [DIR]   cd -       Change directory or go back
   ls [DIR]   pwd        List files or show the current directory
   cat FILE   echo ...   Read text or print arguments
-  clear      exit       Clear the screen or close the shell
+  clear      exit [N]   Clear the screen or close the shell with code 0–255
   paste-image FILE.png  Save the clipboard image to a new PNG
   In Pirogue, paste a screenshot with Ctrl+V to insert a temporary PNG path.
-  grep  find  disk  apps  clean  recovery     Built-in tools • piro --help
+  grep  find  disk  apps  clean  recovery  lane     Built-in tools • piro --help
 
 Run programs by name from PATH or give an explicit path.
 Use | for pipelines and && to continue on success. Backslashes stay literal.
@@ -92,7 +94,7 @@ fn handle_interrupts() -> io::Result<()> {
     unsafe { SetConsoleCtrlHandler(Some(on_signal), true) }.map_err(io::Error::other)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn handle_interrupts() -> io::Result<()> {
     use signal_hook::{consts::signal::SIGINT, flag};
     // The foreground process group receives Ctrl+C. exec resets a handled
@@ -224,7 +226,13 @@ impl Session {
                 return Err(invalid("cd, exit and clear need a standalone command"));
             }
             match first[0].as_str() {
-                "exit" if first.len() == 1 => {
+                "exit" => {
+                    let bad = || invalid("Use exit or exit N with a status from 0 to 255");
+                    status = match &first[1..] {
+                        [] => status,
+                        [n] => n.parse::<u8>().map_err(|_| bad())?,
+                        _ => return Err(bad()),
+                    };
                     self.exiting = true;
                     break;
                 }
@@ -232,7 +240,7 @@ impl Session {
                     print!("\x1b[2J\x1b[H");
                     io::stdout().flush()?;
                 }
-                "exit" | "clear" => return Err(invalid("This command takes no arguments")),
+                "clear" => return Err(invalid("This command takes no arguments")),
                 "cd" => {
                     let dest = match &first[1..] {
                         [] => files::home().ok_or_else(|| invalid("Home directory unavailable"))?,
@@ -349,8 +357,51 @@ fn npm_codex(path: PathBuf) -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+/// A portable Pirogue installation may not be on PATH, or another version
+/// may precede it. Resolve just this executable pair beside the running Piro.
+/// No environment-provided path and no file in the current project is tried.
+fn bundled_program(name: &str) -> Option<PathBuf> {
+    let canonical = ["piro", "pirogue"].into_iter().find(|base| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case(base)
+                || name
+                    .strip_suffix(".exe")
+                    .is_some_and(|n| n.eq_ignore_ascii_case(base))
+        } else {
+            name == *base
+        }
+    })?;
+    if env::var_os("TERM_PROGRAM").as_deref() != Some("Pirogue".as_ref())
+        || !env::var("PIROGUE_TAB")
+            .is_ok_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    let running = env::current_exe().ok()?;
+    if running.file_name()? != std::ffi::OsStr::new(if cfg!(windows) { "piro.exe" } else { "piro" })
+    {
+        return None;
+    }
+    let file = running.with_file_name(format!("{canonical}{}", env::consts::EXE_SUFFIX));
+    let metadata = file.symlink_metadata().ok()?;
+    if !metadata.is_file() || files::is_link(&metadata) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 /// Resolve an explicit command without implicitly searching the workspace.
 pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
+    if let Some(bundled) = bundled_program(name) {
+        return Ok(bundled);
+    }
     let path = Path::new(name);
     let find = |check: fn(PathBuf) -> Option<PathBuf>| -> io::Result<Option<PathBuf>> {
         if path.components().count() != 1 || path.is_absolute() {

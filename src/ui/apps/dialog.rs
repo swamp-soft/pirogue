@@ -19,6 +19,9 @@ impl Apps {
                     let (hint, label) = if cfg!(windows) {
                         ui.label("Send this search to Microsoft Store to choose an app and review permissions.");
                         ("Store search", "Open Store")
+                    } else if cfg!(target_os="macos") {
+                        ui.label("Search the Mac App Store to review apps and permissions.");
+                        ("App Store search","Open App Store")
                     } else {
                         ui.label("Enter a Debian package name. Review the command in a new shell before running it.");
                         ("Package name", "Stage in shell")
@@ -28,7 +31,7 @@ impl Apps {
                     if std::mem::take(&mut self.focus_add) {
                         field.request_focus();
                     }
-                    let enabled = cfg!(windows) || !self.add_query.trim().is_empty();
+                    let enabled = !cfg!(target_os="linux") || !self.add_query.trim().is_empty();
                     ui.horizontal(|ui| {
                         close = w::action(ui, p, Icon::Close, "Cancel", Tone::Quiet).clicked();
                         accepted = ui.add_enabled_ui(enabled, |ui| {
@@ -42,10 +45,12 @@ impl Apps {
                     scroll_details(ui, |ui| manage_details(ui, item));
                     ui.horizontal(|ui| {
                         close = w::action(ui, p, Icon::Close, "Cancel", Tone::Quiet).clicked();
-                        let label = if !cfg!(windows) {
+                        let label = if cfg!(target_os="linux") {
                             "Stage in shell"
                         } else if matches!(item.action, apps::Action::Steam(_)) {
                             "Open Steam"
+                        } else if cfg!(target_os="macos") {
+                            "Show in Finder"
                         } else {
                             "Continue in Windows"
                         };
@@ -137,6 +142,8 @@ fn manage_details(ui: &mut Ui, item: &Program) {
     } else {
         ui.label("Open Windows Settings to review or remove this app. If Windows shows the full list, search for the name shown above.");
     }
+    #[cfg(target_os="macos")]
+    ui.label("Reveal the bundle in Finder to review it. Use the developer’s uninstaller if one is provided.");
     #[cfg(target_os = "linux")]
     {
         ui.label("Stage the package manager command in a new Piro shell. Review dependencies there before confirming removal.");

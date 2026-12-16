@@ -1,0 +1,412 @@
+//! Native windows share the event loop, not terminal contents. Each owns a
+//! complete workbench, independently scheduled by eframe. A move exchanges
+//! Rust ownership of a live tab in one callback on the UI thread.
+mod drag;
+use super::{Page, Workbench, app_icon, chrome, style::Theme, term::transfer::Request};
+use crate::Options;
+use eframe::App as _;
+use eframe::{
+    egui::{self, Context, Pos2, ViewportBuilder, ViewportCommand as Cmd, ViewportId as Id},
+    glow,
+};
+use std::sync::{Arc, Mutex};
+
+const MAX_WINDOWS: usize = 16;
+const ROOT: Id = Id::ROOT;
+
+pub struct Desktop {
+    state: Arc<Mutex<Windows>>,
+}
+
+struct Window {
+    id: Id,
+    number: u64,
+    title: String,
+    app: Workbench,
+    builder: ViewportBuilder,
+    bounds: Option<drag::Bounds>,
+    front: u64,
+    native: bool,
+    focused: bool,
+}
+impl Window {
+    fn available(&self, n: usize) -> bool {
+        let a = &self.app;
+        !a.close_permitted
+            && a.capture.is_none()
+            && a.overlay.is_none()
+            && !a.apps.modal()
+            && !a.storage.modal()
+            && !a.storage.busy()
+            && a.terminals.can_receive(n)
+    }
+    fn label(&self) -> String {
+        let text = self.title.strip_suffix(" · Pirogue").unwrap_or("Pirogue");
+        format!(
+            "Window {}   ·   {}",
+            self.number,
+            text.chars().take(28).collect::<String>()
+        )
+    }
+}
+
+struct Windows {
+    live: Vec<Window>,
+    next: u64,
+    focus_order: u64,
+    applied: Theme,
+    drag: Option<drag::Drag>,
+    inbox: Option<crate::launch::Inbox>,
+}
+
+impl Desktop {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        options: Options,
+        inbox: Option<crate::launch::Inbox>,
+    ) -> Self {
+        let theme = options.theme;
+        let root = Window {
+            id: ROOT,
+            number: 1,
+            title: options.window_title(),
+            native: options.native_frame,
+            app: Workbench::new(cc, options),
+            builder: ViewportBuilder::default(),
+            bounds: None,
+            front: 1,
+            focused: false,
+        };
+        Self {
+            state: Arc::new(Mutex::new(Windows {
+                live: vec![root],
+                next: 2,
+                focus_order: 1,
+                applied: theme,
+                drag: None,
+                inbox,
+            })),
+        }
+    }
+}
+
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        let mut state = self.state.lock().unwrap();
+        state.draw(ctx, frame.gl().map(AsRef::as_ref));
+        for child in state.live.iter().filter(|w| w.id != ROOT) {
+            let weak = Arc::downgrade(&self.state);
+            let gl = frame.gl().cloned();
+            ctx.show_viewport_deferred(child.id, child.builder.clone(), move |ctx, class| {
+                if class == egui::ViewportClass::Deferred
+                    && let Some(state) = weak.upgrade()
+                {
+                    state.lock().unwrap().draw(ctx, gl.as_deref());
+                }
+            });
+        }
+    }
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        for window in &mut self.state.lock().unwrap().live {
+            window.app.on_exit(gl);
+        }
+    }
+}
+
+impl Windows {
+    fn index(&self, id: Id) -> Option<usize> {
+        self.live.iter().position(|w| w.id == id)
+    }
+    fn spawn(&mut self, ctx: &Context, options: Options, position: Option<Pos2>) -> Option<usize> {
+        if self.live.len() >= MAX_WINDOWS {
+            return None;
+        }
+        let number = self.next;
+        self.next += 1;
+        let id = Id::from_hash_of(("pirogue-window", number));
+        let title = options.window_title();
+        let native = options.native_frame;
+        chrome::configure(ctx, id, native, Some(false));
+        let mut builder = ViewportBuilder::default()
+            .with_title(if title == "Pirogue" {
+                format!("Pirogue · {number}")
+            } else {
+                title.clone()
+            })
+            .with_decorations(native)
+            .with_app_id("pirogue")
+            .with_icon(app_icon())
+            .with_inner_size(options.size)
+            .with_min_inner_size([560., 420.])
+            .with_drag_and_drop(true)
+            .with_active(true);
+        if let Some(pos) = position {
+            builder = builder.with_position(pos);
+        }
+        let app = Workbench::window(ctx, options, id);
+        self.focus_order += 1;
+        self.live.push(Window {
+            id,
+            number,
+            title,
+            app,
+            builder,
+            bounds: None,
+            front: self.focus_order,
+            native,
+            focused: false,
+        });
+        ctx.request_repaint_of(ROOT);
+        Some(self.live.len() - 1)
+    }
+    fn sibling(&mut self, ctx: &Context, from: usize, position: Option<Pos2>) -> Option<usize> {
+        let source = &self.live[from];
+        let mut options = Options::at(source.app.root.clone());
+        options.theme = source.app.theme;
+        options.native_frame = source.native;
+        if let Some(b) = source.bounds {
+            options.size = b.size();
+        }
+        let window = self.spawn(ctx, options, position);
+        if window.is_none() {
+            self.live[from]
+                .app
+                .terminals
+                .warning("Close a window before opening more than 16.");
+        }
+        window
+    }
+
+    fn focus(&self, ctx: &Context, index: usize) {
+        let id = self.live[index].id;
+        ctx.send_viewport_cmd_to(id, Cmd::Minimized(false));
+        ctx.send_viewport_cmd_to(id, Cmd::Focus);
+        ctx.request_repaint_of(id);
+    }
+
+    fn move_tab(&mut self, ctx: &Context, from: usize, tab: u64, dest: drag::Target) {
+        if !self.live[from].available(0) || self.live[from].app.terminals.title_for(tab).is_none() {
+            return;
+        }
+        let (to, at) = match dest {
+            drag::Target::New(position) => {
+                let Some(i) = self.sibling(ctx, from, position) else {
+                    return;
+                };
+                (i, 0)
+            }
+            drag::Target::Window(id, index) => {
+                let Some(i) = self.index(id) else {
+                    return;
+                };
+                (i, index)
+            }
+        };
+        if from == to {
+            self.live[from].app.terminals.reorder(tab, at);
+        } else {
+            let Ok([source, target]) = self.live.get_disjoint_mut([from, to]) else {
+                return;
+            };
+            if !target.available(1)
+                || !source
+                    .app
+                    .terminals
+                    .transfer(tab, &mut target.app.terminals, at)
+            {
+                source
+                    .app
+                    .terminals
+                    .warning("That window is busy or full. The tab stayed here.");
+                return;
+            }
+            target.app.page = Page::Terminal;
+            if target.bounds.is_some() {
+                self.focus(ctx, to);
+            }
+        }
+        ctx.request_repaint_of(self.live[from].id);
+    }
+
+    fn close(&mut self, ctx: &Context, index: usize, gl: Option<&glow::Context>) {
+        let id = self.live[index].id;
+        if id == ROOT && self.live.len() == 1 {
+            return;
+        }
+        let mut old = self.live.remove(index);
+        old.app.on_exit(gl);
+        self.drag = None;
+        if id == ROOT {
+            // A hidden eframe root may never receive another redraw on
+            // Windows. Promote the latest workbench to the root surface,
+            // preserving every session and its current desktop geometry.
+            ctx.send_viewport_cmd(Cmd::CancelClose);
+            let promoted = self
+                .live
+                .iter_mut()
+                .max_by_key(|w| w.front)
+                .expect("another window is live");
+            let info = ctx.input(|i| i.raw.viewports.get(&promoted.id).cloned());
+            let previous = promoted.id;
+            promoted.app.terminals.reparent(ROOT);
+            promoted.id = ROOT;
+            chrome::configure(ctx, ROOT, promoted.native, None);
+            ctx.send_viewport_cmd(Cmd::Fullscreen(false));
+            ctx.send_viewport_cmd(Cmd::Maximized(false));
+            ctx.send_viewport_cmd(Cmd::Decorations(promoted.native));
+            ctx.send_viewport_cmd(Cmd::Title(
+                promoted
+                    .builder
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| promoted.title.clone()),
+            ));
+            if let Some(info) = info {
+                if let Some(r) = info.outer_rect.or(info.inner_rect) {
+                    ctx.send_viewport_cmd(Cmd::OuterPosition(r.min));
+                }
+                if let Some(r) = info.inner_rect.filter(|r| r.is_positive()) {
+                    ctx.send_viewport_cmd(Cmd::InnerSize(r.size()));
+                }
+                if info.maximized == Some(true) {
+                    ctx.send_viewport_cmd(Cmd::Maximized(true));
+                }
+                if info.fullscreen == Some(true) {
+                    ctx.send_viewport_cmd(Cmd::Fullscreen(true));
+                }
+            }
+            ctx.send_viewport_cmd(Cmd::Focus);
+            for w in &mut self.live {
+                w.app
+                    .terminals
+                    .movement
+                    .choices
+                    .retain(|(i, _)| *i != previous);
+            }
+        }
+        ctx.request_repaint_of(ROOT);
+    }
+
+    fn route(&mut self, ctx: &Context, mut opts: Options, origin: Option<String>) -> bool {
+        let owner = origin
+            .as_deref()
+            .and_then(|s| self.live.iter().position(|w| w.app.terminals.owns(s)));
+        let Some(index) = owner.or_else(|| {
+            self.live
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, w)| w.front)
+                .map(|(i, _)| i)
+        }) else {
+            return false;
+        };
+        let w = &mut self.live[index];
+        if !opts.launch.explicit_theme {
+            opts.theme = w.app.theme;
+        }
+        if opts.launch.new_window || opts.native_frame && !w.native {
+            return self.spawn(ctx, opts, None).is_some();
+        }
+        let tabs = if opts.page == Page::Terminal {
+            1 + usize::from(opts.split.is_some())
+        } else {
+            0
+        };
+        if !w.available(tabs) || self.drag.is_some() {
+            return false;
+        }
+        let app = &mut w.app;
+        app.theme = opts.theme;
+        match opts.page {
+            Page::Terminal => {
+                app.page = Page::Terminal;
+                app.terminals
+                    .launch_tab(opts, app.theme.paint(), origin.as_deref());
+            }
+            Page::Lanes => {
+                app.page = Page::Lanes;
+                app.terminals.set_board(opts.lane_key, opts.workspace);
+            }
+            page => {
+                app.root = opts.root;
+                app.page = page;
+                match page {
+                    Page::Files => {
+                        app.pending_file = opts.file;
+                        app.browser.open(&app.root);
+                    }
+                    Page::Search => app.find.set(&app.root, Some(&opts.query)),
+                    Page::Storage => app.storage.open(&app.root, true),
+                    Page::Apps => app.apps.open(Some(opts.query)),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        self.focus(ctx, index);
+        true
+    }
+    fn draw(&mut self, ctx: &Context, gl: Option<&glow::Context>) {
+        while let Some(incoming) = self.inbox.as_ref().and_then(|inbox| inbox.next()) {
+            if let Some((options, origin, reply)) = incoming.take() {
+                let _ = reply.try_send(self.route(ctx, options, origin));
+            }
+        }
+        let id = ctx.viewport_id();
+        let Some(index) = self.index(id) else {
+            if id == ROOT && !self.live.is_empty() && ctx.input(|i| i.viewport().close_requested())
+            {
+                ctx.send_viewport_cmd(Cmd::CancelClose);
+            }
+            return;
+        };
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.live[index].focused {
+            self.focus_order += 1;
+            self.live[index].front = self.focus_order;
+        }
+        let window = &mut self.live[index];
+        window.focused = focused;
+        window.bounds = drag::Bounds::read(ctx);
+        if self.applied != window.app.theme {
+            self.applied = window.app.theme;
+            self.applied.apply(ctx);
+        }
+        if window.app.terminals.editing() {
+            let choices = self
+                .live
+                .iter()
+                .filter(|w| w.id != id && w.available(1))
+                .map(|w| (w.id, w.label()))
+                .collect();
+            self.live[index].app.terminals.movement.choices = choices;
+        }
+        self.drag_escape(ctx);
+        let app = &mut self.live[index].app;
+        app.paint(ctx, gl);
+        self.applied = app.theme;
+        if app.close_permitted {
+            self.close(ctx, index, gl);
+            return;
+        }
+        match app.terminals.movement.pending.take() {
+            Some(Request::New) => {
+                self.sibling(ctx, index, None);
+            }
+            Some(Request::Move(tab, dest)) => {
+                self.move_tab(
+                    ctx,
+                    index,
+                    tab,
+                    dest.map_or(drag::Target::New(None), |id| {
+                        drag::Target::Window(id, usize::MAX)
+                    }),
+                );
+            }
+            Some(Request::Drag(tab)) if self.live[index].available(0) => {
+                self.drag = Some(drag::Drag::start(id, tab));
+            }
+            _ => {}
+        }
+        self.track_drag(ctx, index);
+    }
+}

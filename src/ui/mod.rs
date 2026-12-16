@@ -2,6 +2,8 @@ mod apps;
 mod browser;
 mod capture;
 pub(crate) mod chrome;
+mod desktop;
+pub use desktop::Desktop;
 mod find;
 mod icon;
 mod monitor;
@@ -21,21 +23,23 @@ use style::{Paint, Theme, sans, strong};
 use w::Tone;
 use widgets as w;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     Terminal,
     Files,
     Search,
     Storage,
     Apps,
+    Lanes,
 }
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Terminal,
         Page::Files,
         Page::Search,
         Page::Storage,
         Page::Apps,
+        Page::Lanes,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -44,6 +48,7 @@ impl Page {
             Self::Search => "Search",
             Self::Storage => "Storage",
             Self::Apps => "Apps",
+            Self::Lanes => "Lanes",
         }
     }
     fn icon(self) -> Icon {
@@ -53,6 +58,7 @@ impl Page {
             Self::Search => Icon::Search,
             Self::Storage => Icon::Disk,
             Self::Apps => Icon::Apps,
+            Self::Lanes => Icon::Lanes,
         }
     }
 }
@@ -79,6 +85,7 @@ pub struct Workbench {
     logo: egui::TextureHandle,
     page: Page,
     theme: Theme,
+    opened: std::time::Instant,
     apps: Apps,
     browser: browser::Browser,
     find: find::Find,
@@ -88,6 +95,7 @@ pub struct Workbench {
     pending_file: Option<PathBuf>,
     overlay: Option<palette::Palette>,
     capture: Option<Capture>,
+    close_permitted: bool,
 }
 
 impl Workbench {
@@ -99,7 +107,11 @@ impl Workbench {
         style::fonts(ctx);
         opts.theme.apply(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        Self::window(ctx, opts, ctx.viewport_id())
+    }
+    fn window(ctx: &egui::Context, opts: crate::Options, window: egui::ViewportId) -> Self {
         let mut app = Self {
+            close_permitted: false,
             logo: ctx.load_texture(
                 "pirogue",
                 egui::ColorImage::from_rgba_unmultiplied([64, 64], ICON),
@@ -107,22 +119,24 @@ impl Workbench {
             ),
             page: opts.page,
             theme: opts.theme,
+            opened: std::time::Instant::now(),
             apps: Apps::default(),
             browser: browser::Browser::default(),
             find: find::Find::default(),
             storage: storage::Storage::default(),
-            terminals: term::Tabs::new(ctx, opts.profile),
+            terminals: term::Tabs::new_in(ctx, opts.profile, window),
             root: opts.root,
             pending_file: opts.file,
             overlay: opts.qa_overlay.map(palette::Palette::new),
             capture: opts.shot.map(Capture::new),
         };
+        app.terminals.set_board(opts.lane_key, opts.workspace);
         if app.page == Page::Terminal {
             app.terminals.prepare(
                 opts.command,
                 opts.monitor,
                 opts.split,
-                opts.title,
+                (opts.title, opts.tab_color, opts.qa_tab),
                 opts.qa_close,
             );
         }
@@ -240,7 +254,7 @@ impl Workbench {
                 strong(points),
                 p.text,
             );
-            left += 82.;
+            left += if compact { 75. } else { 82. };
             ui.painter()
                 .vline(left, cy - 9. ..=cy + 9., egui::Stroke::new(1_f32, p.line));
             left += if compact { 7. } else { 12. };
@@ -257,7 +271,13 @@ impl Workbench {
             for (index, (page, galley)) in pages.into_iter().enumerate() {
                 let active = page == self.page;
                 let named = full;
-                let width = if named { galley.size().x + 40. } else { 32. };
+                let width = if named {
+                    galley.size().x + 40.
+                } else if size < 500. {
+                    28.
+                } else {
+                    32.
+                };
                 let rect = Rect::from_center_size(pos2(left + width * 0.5, cy), vec2(width, 32.));
                 let hit = ui.interact(rect, ui.id().with(("page", index)), egui::Sense::click());
                 hit.widget_info(|| {
@@ -291,7 +311,7 @@ impl Workbench {
                 icon::draw(
                     painter,
                     page.icon(),
-                    pos2(rect.left() + 16., cy),
+                    pos2(rect.left() + if named { 16. } else { width / 2. }, cy),
                     16.,
                     color,
                 );
@@ -337,7 +357,11 @@ impl Workbench {
                     ui,
                     p,
                     Icon::Palette,
-                    if space > 350. { self.theme.name() } else { "" },
+                    if space > 350. && self.theme.name().chars().count() <= 16 {
+                        self.theme.name()
+                    } else {
+                        ""
+                    },
                     Tone::Quiet,
                 );
                 theme.widget_info(|| {
@@ -422,13 +446,20 @@ impl Workbench {
         let y = rect.center().y;
         ui.painter()
             .circle_filled(pos2(rect.left() + 5., y), 3.3, p.accent);
-        let os = if cfg!(windows) { "Windows" } else { "Linux" };
+        let os = if cfg!(windows) {
+            "Windows"
+        } else if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            "Linux"
+        };
         let summary = match self.page {
             Page::Apps => self.apps.status(),
             Page::Storage => self.storage.status(),
             Page::Files => self.browser.status(),
             Page::Terminal => self.terminals.status(rect.width() < 900.),
             Page::Search => self.find.status(),
+            Page::Lanes => self.terminals.board_status(),
         };
         let text = format!("{os}   /   {summary}");
         w::cell(
@@ -454,9 +485,15 @@ impl Workbench {
 }
 impl eframe::App for Workbench {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.terminals.record_close();
         self.browser.clear(gl);
     }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.paint(ctx, frame.gl().map(AsRef::as_ref));
+    }
+}
+impl Workbench {
+    fn paint(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
         let p = self.theme.paint();
         let mut intent = None;
         // egui learns the device texture limit in its first input frame.
@@ -469,16 +506,24 @@ impl eframe::App for Workbench {
         self.apps.poll(ctx);
         self.browser.poll(ctx);
         self.find.poll(ctx);
-        self.browser
-            .maintenance(frame.gl().map(AsRef::as_ref), self.page == Page::Files);
+        self.browser.maintenance(gl, self.page == Page::Files);
         self.storage.poll(ctx);
+        if self.terminals.poll_lanes(ctx, self.page) {
+            self.page = Page::Terminal;
+        }
+        let busy = self.storage.busy() || self.terminals.committing();
         self.terminals
-            .guard_window(ctx, self.storage.busy(), self.capture.is_some());
+            .guard_window(ctx, busy, self.capture.is_some());
         let closing = self.terminals.closing();
+        self.close_permitted = ctx.input(|i| i.viewport().close_requested()) && !busy && !closing;
+        if self.close_permitted {
+            return;
+        }
         if closing {
             self.overlay = None;
         }
         if self.page != Page::Terminal {
+            self.terminals.movement.strip = None;
             self.terminals.hidden();
         }
         if self.overlay.is_none()
@@ -496,20 +541,33 @@ impl eframe::App for Workbench {
                 ctx.request_repaint();
             }
             ctx.input_mut(|i| {
-                let mods = Modifiers::CTRL | Modifiers::SHIFT;
-                if i.consume_key(mods, Key::P) {
+                if workbench_key(i, Key::N) {
+                    self.terminals.movement.pending = Some(term::transfer::Request::New);
+                }
+                if workbench_key(i, Key::P) {
                     self.overlay = Some(palette::Palette::new(Overlay::Commands));
                 }
-                for (k, page) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
-                    .into_iter()
-                    .zip(Page::ALL)
+                if workbench_key(i, Key::L) {
+                    intent = Some(Intent::Page(Page::Lanes));
+                }
+                for (k, page) in [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                ]
+                .into_iter()
+                .zip(Page::ALL)
                 {
-                    if i.consume_key(mods, k) {
+                    if workbench_key(i, k) {
                         intent = Some(Intent::Page(page));
                     }
                 }
             });
         }
+        self.theme.orbit(ctx, self.opened.elapsed());
         egui::TopBottomPanel::top("bar")
             .exact_height(48.)
             .show_separator_line(false)
@@ -563,6 +621,7 @@ impl eframe::App for Workbench {
                             .show(ui, p, &self.root, !active || intent.is_some())
                     }
                     Page::Search => self.find.show(ui, p, &mut intent, active),
+                    Page::Lanes => self.terminals.lanes(ui, p, &self.root, active, &mut intent),
                 }
             });
         if let Some(overlay) = &mut self.overlay
@@ -585,15 +644,21 @@ impl eframe::App for Workbench {
             self.page = Page::Files;
             ctx.request_repaint();
         }
-        self.terminals.confirm_close(ctx, p, self.storage.busy());
+        self.terminals.confirm_close(ctx, p, busy);
+        if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
+            self.page = Page::Terminal;
+        }
         #[cfg(windows)]
-        term::paste_key::publish(
-            if self.page == Page::Terminal && self.overlay.is_none() && !self.terminals.modal() {
-                self.terminals.paste_target()
-            } else {
-                None
-            },
-        );
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            term::paste_key::publish(
+                if self.page == Page::Terminal && self.overlay.is_none() && !self.terminals.modal()
+                {
+                    self.terminals.paste_target()
+                } else {
+                    None
+                },
+            );
+        }
         if let Some(capture) = &mut self.capture {
             capture.update(
                 ctx,
@@ -601,6 +666,7 @@ impl eframe::App for Workbench {
                     Page::Files => self.browser.ready(),
                     Page::Apps => self.apps.ready(),
                     Page::Search => self.find.ready(),
+                    Page::Lanes => self.terminals.board_ready(),
                     Page::Terminal => self.terminals.capture_ready(),
                     Page::Storage => self.storage.ready(),
                 },
@@ -610,6 +676,16 @@ impl eframe::App for Workbench {
 }
 
 const ICON: &[u8; 64 * 64 * 4] = include_bytes!(concat!(env!("OUT_DIR"), "/piro.rgba"));
+
+/// Keep standard Mac tab and window accelerators alongside the portable
+/// Ctrl+Shift bindings. A plain Control key belongs to the child shell.
+fn workbench_key(input: &mut egui::InputState, key: Key) -> bool {
+    input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, key)
+        || cfg!(target_os = "macos")
+            && (input.consume_key(Modifiers::MAC_CMD | Modifiers::SHIFT, key)
+                || matches!(key, Key::N | Key::T | Key::W)
+                    && input.consume_key(Modifiers::MAC_CMD, key))
+}
 
 pub fn app_icon() -> egui::IconData {
     egui::IconData {
@@ -629,7 +705,7 @@ mod header_tests {
         ctx: &Context,
         width: f32,
         pointer: Option<(Pos2, bool)>,
-    ) -> ([Rect; 5], Rect, Option<Intent>) {
+    ) -> ([Rect; 6], Rect, Option<Intent>) {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 420.));
         let mut events = vec![];
         if let Some((pos, pressed)) = pointer {
@@ -642,7 +718,7 @@ mod header_tests {
             });
         }
         let mut intent = None;
-        let mut pages = [Rect::NOTHING; 5];
+        let mut pages = [Rect::NOTHING; 6];
         let mut launcher = Rect::NOTHING;
         let output = ctx.run(
             RawInput {
@@ -681,7 +757,7 @@ mod header_tests {
                 .all(|pair| pair[0].right() <= pair[1].left())
         );
         assert!(
-            pages[0].left() >= 110. && pages[4].right() + 8. <= launcher.left(),
+            pages[0].left() >= 110. && pages[5].right() + 8. <= launcher.left(),
             "navigation crowding at {width}"
         );
         assert!(launcher.right() <= width - 150.);
@@ -693,11 +769,16 @@ mod header_tests {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let opts = crate::Options {
+            launch: Default::default(),
             page: Page::Terminal,
-            theme: Theme::Bayou,
+            lane_key: None,
+            workspace: None,
+            theme: Theme::BAYOU,
             profile: pirogue::terminal::Profile::Piro,
             command: None,
             title: None,
+            tab_color: None,
+            qa_tab: false,
             monitor: None,
             split: None,
             root: PathBuf::new(),

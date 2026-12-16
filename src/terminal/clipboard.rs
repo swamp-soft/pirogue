@@ -15,12 +15,12 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile, TempPath};
 
-#[cfg(target_os = "linux")]
-mod linux;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
-#[cfg(target_os = "linux")]
-use linux as platform;
+#[cfg(unix)]
+use unix as platform;
 #[cfg(windows)]
 use windows as platform;
 

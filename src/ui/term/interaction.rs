@@ -83,6 +83,7 @@ impl Tab {
             pressed,
             ..
         } = event
+            && !super::paste_key::hooked(ui.ctx())
             && self.clipboard.key.key(*key, *modifiers, *pressed)
         {
             self.request(ui.ctx(), Mode::MissingImage);
@@ -101,13 +102,17 @@ impl Tab {
                     Key::PageDown if m.shift => self.term.scroll(Scroll::PageDown),
                     Key::Home if m.shift => self.term.scroll(Scroll::Top),
                     Key::End if m.shift => self.term.scroll(Scroll::Bottom),
-                    Key::A if m.ctrl && m.shift => self.term.select_all(),
+                    Key::A if (m.ctrl && m.shift) || m.mac_cmd => self.term.select_all(),
                     Key::Insert if m.ctrl => {
                         self.copy(ui.ctx());
                     }
                     Key::Insert if m.shift => self.request(ui.ctx(), Mode::Paste),
-                    Key::V if m.ctrl && !m.alt => self.request(ui.ctx(), Mode::Paste),
-                    Key::I if m.ctrl && m.shift && !m.alt => self.request(ui.ctx(), Mode::Image),
+                    Key::V if (m.ctrl || m.mac_cmd) && !m.alt => {
+                        self.request(ui.ctx(), Mode::Paste)
+                    }
+                    Key::I if (m.ctrl || m.mac_cmd) && m.shift && !m.alt => {
+                        self.request(ui.ctx(), Mode::Image)
+                    }
                     _ => {
                         if let Some(k) = input::key(*key, m, mode) {
                             self.term.type_bytes(k)

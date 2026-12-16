@@ -5,6 +5,10 @@ mod steam;
 pub use filter::Filter;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{manage, store};
 #[cfg(windows)]
 mod windows;
 
@@ -55,6 +59,7 @@ impl Evidence {
         }
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     fn calendar(unix: i64, source: &'static str) -> Self {
         Self {
             unix,
@@ -254,6 +259,8 @@ pub fn inventory(ctl: &Control) -> io::Result<Inventory> {
     windows::read(&mut out, ctl)?;
     #[cfg(target_os = "linux")]
     linux::read(&mut out, ctl)?;
+    #[cfg(target_os = "macos")]
+    macos::read(&mut out, ctl)?;
     steam::read(&mut out, ctl)?;
     out.programs.sort_by_cached_key(|p| p.name.to_lowercase());
     ctl.check()?;
@@ -267,6 +274,7 @@ pub use linux::{manage, store};
 #[cfg(windows)]
 pub use windows::{manage, store};
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn at_midnight(day: &str) -> Option<i64> {
     let date = time::Date::parse(
         day,

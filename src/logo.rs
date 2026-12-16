@@ -39,17 +39,19 @@ fn sample(x: f32, y: f32) -> Option<Ink> {
     Some(BASE)
 }
 
-pub fn rgba() -> Vec<u8> {
-    let mut output = Vec::with_capacity(4 * 64 * 64);
-    for y in 0..64 {
-        for x in 0..64 {
+pub fn rgba(size: u32) -> Vec<u8> {
+    assert!((16..=1024).contains(&size));
+    let scale = 64.0 / size as f32;
+    let mut output = Vec::with_capacity((4 * size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
             let mut coverage = 0;
             let mut sum = [0_u32; 3];
             for j in 0..4 {
                 for i in 0..4 {
                     let px = x as f32 + (i as f32 + 0.5) / 4.;
                     let py = y as f32 + (j as f32 + 0.5) / 4.;
-                    if let Some(rgb) = sample(px, py) {
+                    if let Some(rgb) = sample(px * scale, py * scale) {
                         for (channel, value) in sum.iter_mut().zip(rgb) {
                             *channel += u32::from(value);
                         }

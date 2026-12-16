@@ -14,7 +14,7 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let icon = logo::rgba();
+    let icon = logo::rgba(64);
     fs::write(out.join("piro.rgba"), &icon).unwrap();
     let target = env::var("TARGET").unwrap();
     if target != "x86_64-pc-windows-msvc" {

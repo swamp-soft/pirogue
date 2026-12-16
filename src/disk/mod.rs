@@ -2,8 +2,8 @@
 //! sibling indices. Reconstruct paths only for work in progress or visible rows.
 pub mod cleanup;
 pub mod duplicates;
-#[cfg(target_os = "linux")]
-#[path = "linux.rs"]
+#[cfg(unix)]
+#[path = "unix.rs"]
 mod native;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -21,7 +21,7 @@ pub const ROOT: Id = 0;
 const NONE: Id = Id::MAX;
 #[cfg(windows)]
 type FileId = [u8; 16];
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 type FileId = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

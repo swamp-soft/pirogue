@@ -12,6 +12,20 @@ pub(super) fn take(_: u64) -> Option<Request> {
     None
 }
 
+/// Only the original HWND owns the subclass. Other native viewports still
+/// need the key-release fallback if winit consumed an image-only paste.
+pub(super) fn hooked(ctx: &eframe::egui::Context) -> bool {
+    #[cfg(windows)]
+    {
+        ctx.viewport_id() == eframe::egui::ViewportId::ROOT && native::installed()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fallback {
     seen_v: bool,
@@ -27,12 +41,8 @@ impl Fallback {
     /// On other backends, a swallowed press still has a key-up. Don't
     /// duplicate a paste event or mistake typing V then Ctrl for a paste.
     pub(super) fn key(&mut self, key: Key, mods: Modifiers, down: bool) -> bool {
-        #[cfg(windows)]
-        if native::installed() {
-            return false;
-        }
         let (seen, modifier) = match key {
-            Key::V => (&mut self.seen_v, mods.ctrl),
+            Key::V => (&mut self.seen_v, mods.ctrl || mods.mac_cmd),
             Key::Insert if cfg!(windows) => (&mut self.seen_insert, mods.shift),
             _ => return false,
         };
@@ -40,7 +50,7 @@ impl Fallback {
             *seen = true;
             return false;
         }
-        !std::mem::take(seen) && modifier && !mods.alt && !mods.mac_cmd
+        !std::mem::take(seen) && modifier && !mods.alt
     }
 }
 
@@ -161,5 +171,8 @@ mod tests {
         assert!(!state.key(Key::V, Modifiers::CTRL | Modifiers::ALT, false));
         assert!(state.key(Key::V, Modifiers::CTRL, false));
         assert!(state.key(Key::V, Modifiers::CTRL | Modifiers::SHIFT, false));
+        assert!(state.key(Key::V, Modifiers::MAC_CMD, false));
+        state.text();
+        assert!(!state.key(Key::V, Modifiers::MAC_CMD, false));
     }
 }

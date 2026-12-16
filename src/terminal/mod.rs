@@ -28,11 +28,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Profile {
     #[default]
     Piro,
@@ -46,13 +46,15 @@ impl Profile {
             Self::System => {
                 if cfg!(windows) {
                     "Command Prompt"
+                } else if cfg!(target_os = "macos") {
+                    "Zsh"
                 } else {
                     "Bash"
                 }
             }
         }
     }
-    fn program(self) -> io::Result<(PathBuf, Vec<String>)> {
+    pub(crate) fn program(self) -> io::Result<(PathBuf, Vec<String>)> {
         if self == Self::Piro {
             let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
                 "piro.exe"
@@ -80,6 +82,10 @@ impl Profile {
                 PathBuf::from(sys).join("cmd.exe"),
                 vec!["/D".into(), "/V:OFF".into()],
             ))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Ok(("/bin/zsh".into(), vec!["-i".into()]))
         }
         #[cfg(target_os = "linux")]
         {
@@ -131,9 +137,11 @@ struct Info {
 }
 
 struct Shared {
-    wake: Sender<()>,
+    wake: Mutex<Sender<()>>,
     dirty: AtomicBool,
     exited: AtomicBool,
+    outcome: OnceLock<std::process::ExitStatus>,
+    output: AtomicU64,
     bell: AtomicBool,
     info: Mutex<Info>,
     tx: OnceLock<EventLoopSender>,
@@ -144,7 +152,14 @@ struct Listener(Arc<Shared>);
 impl Listener {
     fn wake(&self) {
         if !self.0.dirty.swap(true, Ordering::AcqRel) {
-            let _ = self.0.wake.try_send(());
+            self.signal();
+        }
+    }
+    // A hidden tab may stay dirty for hours. Discrete events must still
+    // wake the current window, without scheduling a frame per PTY write.
+    fn signal(&self) {
+        if let Ok(wake) = self.0.wake.lock() {
+            let _ = wake.try_send(());
         }
     }
 }
@@ -153,14 +168,23 @@ impl EventListener for Listener {
         match event {
             // OSC 52 is also disabled in Config. No child-supplied title,
             // clipboard command, link or notification crosses into app chrome.
-            Event::Wakeup | Event::CursorBlinkingChange => self.wake(),
-            Event::ChildExit(_) | Event::Exit => {
-                self.0.exited.store(true, Ordering::Release);
+            Event::Wakeup => {
+                self.0.output.fetch_add(1, Ordering::Relaxed);
                 self.wake();
             }
+            Event::CursorBlinkingChange => self.wake(),
+            Event::ChildExit(status) => {
+                let _ = self.0.outcome.set(status);
+                self.signal();
+            }
+            Event::Exit => {
+                self.0.exited.store(true, Ordering::Release);
+                self.signal();
+            }
             Event::Bell => {
-                self.0.bell.store(true, Ordering::Release);
-                self.wake();
+                if !self.0.bell.swap(true, Ordering::AcqRel) {
+                    self.signal();
+                }
             }
             Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(..) => {
                 let Ok(mut info) = self.0.info.lock() else {
@@ -230,6 +254,7 @@ pub struct Terminal {
     proxy: Listener,
     tx: EventLoopSender,
     child_pid: Option<u32>,
+    session: String,
     size: Size,
     pub display: Display,
 }
@@ -255,6 +280,20 @@ impl Terminal {
         palette: Palette,
         wake: Sender<()>,
     ) -> io::Result<Self> {
+        Self::start_bound(path, args, dir, size, palette, wake, None)
+    }
+
+    /// The two lane identifiers are injected into this PTY only. Process-global
+    /// environment mutation would leak them into unrelated tabs.
+    pub fn start_bound(
+        path: &Path,
+        args: Vec<String>,
+        dir: &Path,
+        size: Size,
+        palette: Palette,
+        wake: Sender<()>,
+        lane: Option<&crate::lanes::Lease>,
+    ) -> io::Result<Self> {
         if !path.is_absolute() || !dir.is_absolute() || !dir.is_dir() {
             return Err(invalid("Use an absolute program and working directory"));
         }
@@ -271,7 +310,7 @@ impl Terminal {
             }
             format!("\"{program}\"")
         };
-        let options = tty::Options {
+        let mut options = tty::Options {
             shell: Some(tty::Shell::new(program, args)),
             working_directory: Some(dir.to_path_buf()),
             drain_on_exit: true,
@@ -288,10 +327,31 @@ impl Terminal {
             #[cfg(windows)]
             escape_args: true,
         };
+        // This opaque routing hint follows a PTY when a tab moves. It is
+        // neither a capability nor an agent's conversation identifier.
+        let mut seed = [0; 16];
+        getrandom::fill(&mut seed).map_err(|_| invalid("Cannot assign terminal identity"))?;
+        let session = format!("{:032x}", u128::from_ne_bytes(seed));
+        options.env.insert("PIROGUE_TAB".into(), session.clone());
+        if let Some(lease) = lane {
+            for (key, value) in lease.env() {
+                options.env.insert(key.into(), value.into());
+            }
+        } else {
+            // An unbound shell must not inherit a parent client's run token
+            // when Pirogue itself was launched from inside another lane.
+            for key in ["PIROGUE_LANE", "PIROGUE_RUN"] {
+                if std::env::var_os(key).is_some() {
+                    options.env.insert(key.into(), String::new());
+                }
+            }
+        }
         let proxy = Listener(Arc::new(Shared {
-            wake,
+            wake: Mutex::new(wake),
             dirty: AtomicBool::new(false),
             exited: AtomicBool::new(false),
+            outcome: OnceLock::new(),
+            output: AtomicU64::new(0),
             bell: AtomicBool::new(false),
             info: Mutex::new(Info {
                 size,
@@ -309,7 +369,7 @@ impl Terminal {
         let pty = tty::new(&options, size.window(), 0)?;
         #[cfg(windows)]
         let child_pid = pty.child_watcher().pid().map(|pid| pid.get());
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let child_pid = Some(pty.child().id());
         let run = EventLoop::new(state.clone(), proxy.clone(), pty, true, false)?;
         let tx = run.channel();
@@ -323,6 +383,7 @@ impl Terminal {
             proxy,
             tx,
             child_pid,
+            session,
             size,
             display: Display::default(),
         })
@@ -330,6 +391,9 @@ impl Terminal {
     /// Process created with this PTY. Its identity never comes from terminal output.
     pub fn child_pid(&self) -> Option<u32> {
         self.child_pid
+    }
+    pub fn session(&self) -> &str {
+        &self.session
     }
     pub fn size(&self) -> Size {
         self.size
@@ -350,6 +414,21 @@ impl Terminal {
         if let Ok(mut info) = self.proxy.0.info.lock() {
             info.palette = palette;
         }
+    }
+    pub fn output_epoch(&self) -> u64 {
+        self.proxy.0.output.load(Ordering::Relaxed)
+    }
+    /// Retarget only repaint notifications. The PTY, grid, selection, exit
+    /// watcher and scrollback all remain owned by this same terminal.
+    pub fn move_window(&self, destination: Sender<()>) {
+        let mut wake = self.proxy.0.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *wake = destination;
+        self.proxy.0.dirty.store(true, Ordering::Release);
+        let _ = wake.try_send(());
+    }
+
+    pub fn outcome(&self) -> Option<std::process::ExitStatus> {
+        self.proxy.0.outcome.get().copied()
     }
     pub fn exited(&self) -> bool {
         self.proxy.0.exited.load(Ordering::Acquire)

@@ -80,7 +80,7 @@ fn storage_always_vetoes_close_and_expired_approval_never_applies() {
 fn names_arriving_cannot_move_buttons_at_minimum_size() {
     let ctx = Context::default();
     crate::ui::style::fonts(&ctx);
-    Theme::Paper.apply(&ctx);
+    Theme::parse("daylight").unwrap().apply(&ctx);
     let mut review = Review {
         target: Target::Window,
         rows: (1..=16)
@@ -94,7 +94,10 @@ fn names_arriving_cannot_move_buttons_at_minimum_size() {
     };
     let frame = |review: &mut Review| {
         ctx.run(input(false, vec![]), |ctx| {
-            assert_eq!(review.show(ctx, Theme::Paper.paint(), false), None);
+            assert_eq!(
+                review.show(ctx, Theme::parse("daylight").unwrap().paint(), false),
+                None
+            );
         })
     };
     let _ = frame(&mut review);
@@ -123,11 +126,16 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
     let mut app = Workbench::new(
         &cc,
         crate::Options {
+            launch: Default::default(),
             page: Page::Terminal,
-            theme: Theme::Bayou,
+            lane_key: None,
+            workspace: None,
+            theme: Theme::BAYOU,
             profile: pirogue::terminal::Profile::Piro,
             command: None,
             title: None,
+            tab_color: None,
+            qa_tab: false,
             split: None,
             monitor: None,
             root: dir.path().to_owned(),
@@ -239,7 +247,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     assert_eq!(review.rows[0].program.as_ref(), Some(&process));
     let mut review_frame = |events| {
         h.ctx.run(input(false, events), |ctx| {
-            h.tabs.confirm_close(ctx, Theme::Bayou.paint(), false)
+            h.tabs.confirm_close(ctx, Theme::BAYOU.paint(), false)
         })
     };
     let _ = review_frame(vec![]);
@@ -258,7 +266,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     h.tabs.ask_close(1);
     let mut review_frame = |events| {
         h.ctx.run(input(false, events), |ctx| {
-            h.tabs.confirm_close(ctx, Theme::Bayou.paint(), false)
+            h.tabs.confirm_close(ctx, Theme::BAYOU.paint(), false)
         })
     };
     let _ = review_frame(vec![]);

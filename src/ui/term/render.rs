@@ -413,7 +413,7 @@ mod tests {
         let _ = ctx.run(RawInput::default(), |ctx| {
             let painter = ctx.layer_painter(LayerId::background());
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(720., 480.));
-            let p = Theme::Bayou.paint();
+            let p = Theme::BAYOU.paint();
             for points in [12., 16., 23.] {
                 let (_, cell) = dimensions(&painter, rect, points);
                 let palette = p.palette();

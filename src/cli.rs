@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 const HELP: &str = "piro   terminal tools
 
+  piro lane --help           Manage saved agent lanes and report progress
   piro shell                 Start the interactive native shell
   piro paste-image FILE.png   Save a clipboard image to a new local PNG
   piro grep PATTERN [ROOT]    Search regular text files, one hit per line
@@ -29,6 +30,8 @@ const HELP: &str = "piro   terminal tools
     --days N   --json   --review   --recovery (Windows, with --review)
   piro recovery              List Windows Recovery files
     --restore KEY   --purge KEY   --json
+  piro --list-themes          List shared presets and the themes folder
+  piro --export-theme ID FILE.ini
   piro --version
 
 Cleanup defaults to preview. --review requires a terminal and the exact review code.
@@ -87,6 +90,13 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
         .first()
         .map_or(Some("--help"), |v| v.to_str())
         .unwrap_or("");
+    if matches!(cmd, "--list-themes" | "--export-theme") {
+        writeln!(io::stdout().lock(), "{}", crate::themes::command(args)?)?;
+        return Ok(0);
+    }
+    if cmd == "lane" {
+        return crate::lanes::run(&args[1..]);
+    }
     if cmd == "shell" {
         return crate::shell::run(&args[1..]);
     }

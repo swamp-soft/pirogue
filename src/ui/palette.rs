@@ -174,7 +174,7 @@ impl Palette {
                 .into_iter()
                 .map(Choice::Page)
                 .chain(Monitor::ALL.into_iter().map(Choice::Monitor))
-                .chain(Theme::ALL.into_iter().map(Choice::Theme))
+                .chain(Theme::all().map(Choice::Theme))
                 .filter(|c| {
                     if full {
                         c.matches(&q)
@@ -187,11 +187,12 @@ impl Palette {
             // max height alone grows the list by one footer per frame.
             // Reserve whole rows from the viewport, even while filtering.
             let max_rows = if full {
-                Page::ALL.len() + Monitor::ALL.len() + Theme::ALL.len()
+                Page::ALL.len() + Monitor::ALL.len() + Theme::all().len()
             } else {
-                Theme::ALL.len()
+                Theme::all().len()
             };
-            let visible = ((ctx.content_rect().height() - 152. + GAP) / (ROW + GAP))
+            let headroom = if full { 152. } else { 108. };
+            let visible = ((ctx.content_rect().height() - headroom + GAP) / (ROW + GAP))
                 .floor()
                 .clamp(1., max_rows as f32);
             let height = visible * (ROW + GAP) - GAP;
@@ -201,7 +202,7 @@ impl Palette {
                 self.highlight = if full {
                     0
                 } else {
-                    Theme::ALL.iter().position(|t| *t == theme).unwrap_or(0)
+                    Theme::all().position(|t| t == theme).unwrap_or(0)
                 };
             }
             if up && count > 0 {
@@ -270,7 +271,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                palette.show(ctx, Theme::Bayou, &mut intent);
+                palette.show(ctx, Theme::BAYOU, &mut intent);
             },
         );
         (output, intent)
@@ -292,7 +293,7 @@ mod tests {
     fn context() -> egui::Context {
         let ctx = egui::Context::default();
         crate::ui::style::fonts(&ctx);
-        Theme::Bayou.apply(&ctx);
+        Theme::BAYOU.apply(&ctx);
         ctx
     }
 

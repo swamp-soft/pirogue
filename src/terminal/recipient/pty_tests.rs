@@ -27,7 +27,7 @@ fn read_shortcut() {
             SetConsoleMode(handle, ENABLE_VIRTUAL_TERMINAL_INPUT).unwrap();
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
         let input = std::io::stdin();

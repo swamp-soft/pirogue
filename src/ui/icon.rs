@@ -4,6 +4,7 @@ use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Terminal,
+    Lanes,
     Folder,
     Search,
     Disk,
@@ -65,6 +66,13 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, c: Color32) {
     };
     use Icon::*;
     match icon {
+        Lanes => {
+            for (y, end) in [(5., 19.), (12., 15.), (19., 19.)] {
+                seg(8.5, y, end, y);
+                p.circle_filled(pt(4., y), 2.3 * s, c);
+            }
+            p.circle_stroke(pt(19., 12.), 2.6 * s, stroke);
+        }
         Terminal => {
             rect(2., 4., 22., 20., 3.);
             line(&[[6., 9.], [9., 12.], [6., 15.]]);

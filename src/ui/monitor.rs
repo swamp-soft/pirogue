@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Monitor {
     Room,
     Agents,
@@ -59,6 +59,29 @@ fn checked(path: &Path) -> bool {
     meta.is_file() && !is_link(&meta)
 }
 
+/// Do not look beside an arbitrary downloaded app or a document directory.
+/// Both app bundles must be installed together under an Applications folder.
+#[cfg(target_os = "macos")]
+fn installed_bundle(bin: &Path) -> Option<PathBuf> {
+    let applications = bin.ancestors().nth(3)?;
+    if bin != applications.join("Pirogue.app/Contents/MacOS")
+        || !(applications == Path::new("/Applications")
+            || pirogue::files::home().is_some_and(|h| applications == h.join("Applications")))
+    {
+        return None;
+    }
+    let mut dir = applications.to_owned();
+    for component in ["Hogwatch.app", "Contents", "MacOS"] {
+        dir.push(component);
+        let metadata = dir.symlink_metadata().ok()?;
+        if !metadata.is_dir() || is_link(&metadata) {
+            return None;
+        }
+    }
+    let candidate = dir.join(FILE);
+    checked(&candidate).then_some(candidate)
+}
+
 fn locate(host: &Path, configured: Option<PathBuf>) -> io::Result<PathBuf> {
     if let Some(path) = configured {
         if checked(&path) {
@@ -82,6 +105,10 @@ fn locate(host: &Path, configured: Option<PathBuf>) -> io::Result<PathBuf> {
         let sibling = dir.join(FILE);
         if checked(&sibling) {
             return Ok(sibling);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(path) = installed_bundle(dir) {
+            return Ok(path);
         }
     }
     Err(invalid(format!(

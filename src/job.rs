@@ -67,12 +67,18 @@ impl<T: Send + 'static> Job<T> {
 
     /// Take a completed job exactly once, leaving an in-flight job in place.
     pub fn poll(slot: &mut Option<Self>) -> Option<io::Result<T>> {
-        let result = match slot.as_ref()?.reply.try_recv() {
+        let result = slot.as_mut()?.try_result()?;
+        *slot = None;
+        Some(result)
+    }
+
+    /// For a group of jobs, remove a job from the group after consuming its result.
+    pub fn try_result(&mut self) -> Option<io::Result<T>> {
+        let result = match self.reply.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(io::Error::other("Worker ended unexpectedly")),
         };
-        *slot = None;
         Some(result)
     }
 }

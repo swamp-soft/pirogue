@@ -4,7 +4,7 @@ use std::io;
 
 pub(super) fn read(req: Request, _shortcut: bool) -> io::Result<Content> {
     let mut clipboard = arboard::Clipboard::new().map_err(|_| {
-        io::Error::other("No desktop clipboard. Connect to X11 or a supported Wayland session.")
+        io::Error::other("No desktop clipboard. Use a graphical session with clipboard access.")
     })?;
     if matches!(req.mode, Mode::Paste | Mode::MissingImage)
         && let Ok(text) = clipboard.get_text()

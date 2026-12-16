@@ -179,14 +179,18 @@ impl Review {
                 "Windows must offer recycling. Restore from the Recycle Bin or empty it separately to release space.",
             )
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let (token, help) = (
             plan.token().to_string(),
-            "Move owned files to your home Trash on the same filesystem. Use the desktop Trash to restore them or release space.",
+            if cfg!(target_os = "macos") {
+                "Move owned files to Trash. Use Finder to restore them."
+            } else {
+                "Move owned files to your home Trash on the same filesystem. Use the desktop Trash to restore them or release space."
+            },
         );
         #[cfg(windows)]
         let blocked = plan.destination_blocked(self.win.store);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let blocked: Option<&str> = None;
         if let Some(reason) = blocked {
             ui.colored_label(p.amber, reason);

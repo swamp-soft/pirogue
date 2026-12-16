@@ -28,7 +28,7 @@ impl Harness {
                 events,
                 ..Default::default()
             },
-            |ctx| self.view.show(ctx, Theme::Bayou.paint()),
+            |ctx| self.view.show(ctx, Theme::BAYOU.paint()),
         );
         self.labels = out
             .shapes
@@ -124,7 +124,7 @@ fn isolated_review_move() {
 
     let mut ui = Harness::default();
     style::fonts(&ui.ctx);
-    Theme::Bayou.apply(&ui.ctx);
+    Theme::BAYOU.apply(&ui.ctx);
     ui.view.plan = Some(plan);
     ui.settle();
     assert!(ui.labels.iter().any(|(s, _)| s == blocked));

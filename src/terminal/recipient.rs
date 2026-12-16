@@ -201,6 +201,41 @@ fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
+    Ok(|pid: u32| {
+        let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+        let mut bytes = [0u8; 1024];
+        let mut ids = [0i32; 256];
+        // SAFETY: both live buffers have space for the byte lengths supplied.
+        // Children are zero initialized and names are consumed only within
+        // the returned range. No pointer escapes either libproc call.
+        let (n, rc) = unsafe {
+            (
+                libc::proc_name(pid, bytes.as_mut_ptr().cast(), bytes.len() as u32),
+                libc::proc_listchildpids(
+                    pid,
+                    ids.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&ids) as i32,
+                ),
+            )
+        };
+        if n <= 0 || n as usize >= bytes.len() || rc < 0 {
+            return None;
+        }
+        let name = std::str::from_utf8(&bytes[..n as usize])
+            .ok()?
+            .trim_end_matches('\0')
+            .to_owned();
+        let children = ids
+            .into_iter()
+            .filter(|id| *id > 0)
+            .map(|n| n as u32)
+            .collect();
+        Some(Process { name, children })
+    })
+}
+
 #[cfg(test)]
 mod pty_tests;
 
@@ -274,7 +309,7 @@ mod tests {
         assert_eq!(Client::Agy.shortcut().unwrap().1, b"\x16");
         #[cfg(windows)]
         assert_eq!(Client::Claude.shortcut().unwrap().1, b"\x1bv");
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         assert_eq!(Client::Claude.shortcut().unwrap().1, b"\x16");
         assert!(Client::Monitor.shortcut().is_none());
         assert!(Client::Other.shortcut().is_none());

@@ -108,6 +108,13 @@ fn origins() -> Vec<PathBuf> {
     {
         super::windows::steam_path().into_iter().collect()
     }
+    #[cfg(target_os = "macos")]
+    {
+        crate::files::home()
+            .map(|h| h.join("Library/Application Support/Steam"))
+            .into_iter()
+            .collect()
+    }
     #[cfg(target_os = "linux")]
     {
         let Some(h) = crate::files::home() else {
@@ -130,7 +137,7 @@ fn local_dir(path: &Path) -> bool {
     if super::windows::check_location(path).is_err() {
         return false;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     if path.canonicalize().as_deref().ok() != Some(path) {
         return false;
     }
@@ -159,7 +166,7 @@ fn libraries(roots: Vec<PathBuf>, budget: &mut usize) -> Vec<PathBuf> {
             }
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let _ = budget;
     places.sort();
     places.dedup();

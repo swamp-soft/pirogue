@@ -15,7 +15,7 @@ use std::{
 
 fn program(name: &str) -> io::Result<PathBuf> {
     if name == "@piro-pdf" {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return std::env::current_exe();
         #[cfg(target_os = "linux")]
         return Ok(PathBuf::from("/proc/self/exe"));
@@ -36,6 +36,11 @@ fn program(name: &str) -> io::Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     dirs.push(PathBuf::from("/usr/bin"));
+    #[cfg(target_os = "macos")]
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
     let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     dirs.into_iter()
         .map(|d| d.join(&filename))
