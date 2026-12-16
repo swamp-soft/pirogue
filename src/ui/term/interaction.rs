@@ -1,0 +1,311 @@
+use super::Tab;
+use alacritty_terminal::{grid::Scroll, index::Side, selection::SelectionType, term::TermMode};
+use eframe::egui::{
+    self, Event, ImeEvent, Key, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
+    ViewportCommand,
+};
+use pirogue::terminal::input;
+use std::time::Duration;
+
+#[derive(Default)]
+pub(super) struct Pointer {
+    selecting: bool,
+    reports: [bool; 3],
+    previous: Option<(usize, usize)>,
+    residual: f32,
+}
+
+pub(super) struct Surface<'a> {
+    pub rect: Rect,
+    pub cell: Vec2,
+    pub response: &'a Response,
+    pub focused: bool,
+    pub enabled: bool,
+}
+
+impl Tab {
+    pub(super) fn paste(&mut self, text: &str) {
+        // A single line can still contain a sequence of shortcut keys.
+        if self.monitor.is_some() {
+            self.error =
+                Some("Use a shell tab for paste. Hogwatch treats keys as commands.".into());
+            return;
+        }
+        match input::prepare_paste(text) {
+            Ok((text, true)) => self.review = Some(text),
+            Ok((text, false)) => self.send_paste(&text),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+    pub(super) fn send_paste(&mut self, text: &str) {
+        match input::paste_bytes(text, self.term.display.mode) {
+            Ok(data) => self.term.type_bytes(data),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+    pub(super) fn copy(&self, ctx: &egui::Context) -> bool {
+        if let Some(s) = self.term.copy() {
+            ctx.copy_text(s);
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn focus(&mut self, focused: bool) {
+        if self.focus != focused {
+            self.focus = focused;
+            if self.term.display.mode.contains(TermMode::FOCUS_IN_OUT) {
+                self.term
+                    .input(if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec());
+            }
+            if !focused {
+                self.pointer = Pointer::default();
+                self.ime.clear();
+            }
+        }
+    }
+    fn keys(&mut self, ui: &Ui, event: &Event) {
+        let mode = self.term.display.mode;
+        let m = ui.input(|i| i.modifiers);
+        match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let m = *modifiers;
+                match key {
+                    Key::PageUp if m.shift => self.term.scroll(Scroll::PageUp),
+                    Key::PageDown if m.shift => self.term.scroll(Scroll::PageDown),
+                    Key::Home if m.shift => self.term.scroll(Scroll::Top),
+                    Key::End if m.shift => self.term.scroll(Scroll::Bottom),
+                    Key::A if m.ctrl && m.shift => self.term.select_all(),
+                    Key::Insert if m.ctrl => {
+                        self.copy(ui.ctx());
+                    }
+                    Key::Insert if m.shift => {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
+                    }
+                    _ => {
+                        if let Some(k) = input::key(*key, m, mode) {
+                            self.term.type_bytes(k)
+                        }
+                    }
+                }
+            }
+            Event::Text(s) => {
+                let mut text = Vec::with_capacity(s.len() + 1);
+                if m.alt && !m.ctrl {
+                    text.push(27);
+                }
+                text.extend_from_slice(s.as_bytes());
+                self.term.type_bytes(text);
+            }
+            Event::Ime(ImeEvent::Commit(s)) => {
+                self.ime.clear();
+                self.term.type_bytes(s.as_bytes().to_vec());
+            }
+            Event::Ime(ImeEvent::Preedit(s)) => self.ime.clone_from(s),
+            Event::Ime(ImeEvent::Disabled) => self.ime.clear(),
+            Event::Copy => {
+                if !self.copy(ui.ctx()) && m.ctrl && !m.shift {
+                    self.term.type_bytes(vec![3]);
+                }
+            }
+            Event::Cut => {
+                if m.ctrl {
+                    self.term.type_bytes(vec![24]);
+                }
+            }
+            Event::Paste(s) => self.paste(s),
+            _ => (),
+        }
+    }
+    pub(super) fn interact(&mut self, ui: &Ui, s: Surface<'_>) {
+        let mode = self.term.display.mode;
+        let hovered = s.response.contains_pointer();
+        let m = ui.input(|i| i.modifiers);
+        let mouse = mode.intersects(TermMode::MOUSE_MODE) && !m.shift;
+        if hovered && !mouse {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        let cols = self.term.display.lines.first().map_or(2, Vec::len);
+        let rows = self.term.display.lines.len().max(1);
+        let cell = |pt: Pos2| {
+            let x = ((pt.x - s.rect.left()) / s.cell.x).clamp(0., cols as f32 - 0.01);
+            let y = ((pt.y - s.rect.top()) / s.cell.y).clamp(0., rows as f32 - 0.01);
+            (
+                x as usize,
+                y as usize,
+                if x.fract() < 0.5 {
+                    Side::Left
+                } else {
+                    Side::Right
+                },
+            )
+        };
+        if !s.enabled {
+            return;
+        }
+        let events = ui.input(|i| i.events.clone());
+        for e in &events {
+            if self.review.is_some() {
+                break;
+            }
+            match e {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                    ..
+                } => {
+                    let button = match button {
+                        Button::Primary => 0,
+                        Button::Middle => 1,
+                        Button::Secondary => 2,
+                        _ => continue,
+                    };
+                    let (x, y, side) = cell(*pos);
+                    if *pressed && (!hovered || !s.rect.contains(*pos)) {
+                        continue;
+                    }
+                    if *pressed {
+                        if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
+                            self.term.input(data);
+                            self.pointer.reports[button as usize] = true;
+                        } else if button == 0 {
+                            self.pointer.selecting = true;
+                            self.term.select(
+                                y,
+                                x,
+                                side,
+                                Some(if modifiers.alt {
+                                    SelectionType::Block
+                                } else {
+                                    SelectionType::Simple
+                                }),
+                            );
+                        } else if button == 1 {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                        }
+                    } else if std::mem::take(&mut self.pointer.reports[button as usize]) {
+                        // Pair a captured down with its up even after Shift or a drag outside.
+                        let mut mods = *modifiers;
+                        mods.shift = false;
+                        if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
+                            self.term.input(data);
+                        }
+                    } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
+                        let ty = if s.response.triple_clicked() {
+                            Some(SelectionType::Lines)
+                        } else if s.response.double_clicked() {
+                            Some(SelectionType::Semantic)
+                        } else {
+                            None
+                        };
+                        self.term.select(y, x, side, ty);
+                    }
+                }
+                Event::PointerMoved(pt) => {
+                    let (x, y, side) = cell(*pt);
+                    if self.pointer.selecting {
+                        self.term.select(y, x, side, None);
+                    } else if (hovered || self.pointer.reports.contains(&true))
+                        && self.pointer.previous != Some((x, y))
+                    {
+                        self.pointer.previous = Some((x, y));
+                        let which = self.pointer.reports.iter().position(|b| *b).unwrap_or(3);
+                        if let Some(data) = input::mouse(mode, 32 + which as u8, false, x, y, m) {
+                            self.term.input(data);
+                        }
+                    }
+                }
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                } if hovered && !modifiers.ctrl => {
+                    let at = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .unwrap_or(s.rect.center());
+                    let (x, y, _) = cell(at);
+                    let dy = match unit {
+                        egui::MouseWheelUnit::Point => delta.y / s.cell.y,
+                        egui::MouseWheelUnit::Line => delta.y * 3.,
+                        egui::MouseWheelUnit::Page => delta.y * rows as f32,
+                    };
+                    self.pointer.residual += dy;
+                    let step = self.pointer.residual.trunc().clamp(-120., 120.) as i32;
+                    self.pointer.residual = self.pointer.residual.fract();
+                    if step == 0 {
+                        continue;
+                    }
+                    if let Some(data) = input::mouse(
+                        mode,
+                        if step > 0 { 64 } else { 65 },
+                        false,
+                        x,
+                        y,
+                        *modifiers,
+                    ) {
+                        self.term.input(data.repeat(step.unsigned_abs() as usize));
+                    } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+                        && !modifiers.shift
+                    {
+                        let key = if step > 0 {
+                            Key::ArrowUp
+                        } else {
+                            Key::ArrowDown
+                        };
+                        if let Some(data) = input::key(key, egui::Modifiers::NONE, mode) {
+                            self.term.input(data.repeat(step.unsigned_abs() as usize));
+                        }
+                    } else {
+                        self.term.scroll(Scroll::Delta(step));
+                    }
+                }
+                _ if s.focused => self.keys(ui, e),
+                _ => (),
+            }
+        }
+        if self.pointer.selecting
+            && let Some(pt) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let delta = if pt.y < s.rect.top() {
+                1
+            } else if pt.y > s.rect.bottom() {
+                -1
+            } else {
+                0
+            };
+            if delta != 0 {
+                self.term.scroll(Scroll::Delta(delta));
+                let (x, y, side) = cell(pt);
+                self.term.select(y, x, side, None);
+                ui.ctx().request_repaint_after(Duration::from_millis(55));
+            }
+        }
+        if !mouse {
+            s.response.context_menu(|ui| {
+                if ui.button("Copy selection").clicked() {
+                    self.copy(ui.ctx());
+                    ui.close();
+                }
+                if ui.button("Paste").clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                    ui.close();
+                }
+                if ui.button("Select all").clicked() {
+                    self.term.select_all();
+                    ui.close();
+                }
+                if ui.button("Jump to prompt").clicked() {
+                    self.term.scroll(Scroll::Bottom);
+                    ui.close();
+                }
+            });
+        }
+    }
+}

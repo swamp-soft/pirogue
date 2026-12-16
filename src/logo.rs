@@ -1,0 +1,65 @@
+//! The same pirogue, paddle and wake for the title bar, desktop and PE icon.
+//! Supersample once at build time so application startup only copies the bytes.
+type Ink = [u8; 3];
+const BASE: Ink = [0x10, 0x24, 0x23];
+const HULL: Ink = [0xb9, 0xe6, 0x78];
+const PADDLE: Ink = [0xff, 0xbd, 0x70];
+const WATER: Ink = [0x68, 0xd8, 0xcd];
+
+fn sample(x: f32, y: f32) -> Option<Ink> {
+    let u = (x - 32.).abs();
+    let v = (y - 32.).abs();
+    let a = (u - 18.).max(0.);
+    let b = (v - 18.).max(0.);
+    if a * a + b * b > 169. {
+        return None;
+    }
+
+    // Distance along and across the paddle from the top of the shaft.
+    let t = (45. - x) * 0.6 + (y - 10.) * 0.8;
+    let d = ((45. - x) * 0.8 - (y - 10.) * 0.6).abs();
+    if (-1.0..=2.5).contains(&t) && d <= 4.
+        || (2.0..=37.).contains(&t) && d <= 1.95
+        || (33.0..=50.).contains(&t) && d <= (2. + (t - 33.) * 0.65).min(5.).min(53. - t)
+    {
+        return Some(PADDLE);
+    }
+    // A narrow cut keeps the blade distinct from the gunwale at small sizes.
+    if t > 18. && d < (4. + (t - 33.).max(0.) * 0.65).min(7.) {
+        return Some(BASE);
+    }
+    if u <= 26. && y >= 32. - u * u / 90. && y <= 44. - (u - 13.).max(0.).powi(2) / 8.5 {
+        return Some(HULL);
+    }
+    if (47.0..50.).contains(&y) && (24.0..48.).contains(&x)
+        || (52.0..55.).contains(&y) && (29.0..41.).contains(&x)
+    {
+        return Some(WATER);
+    }
+    Some(BASE)
+}
+
+pub fn rgba() -> Vec<u8> {
+    let mut output = Vec::with_capacity(4 * 64 * 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            let mut coverage = 0;
+            let mut sum = [0_u32; 3];
+            for j in 0..4 {
+                for i in 0..4 {
+                    let px = x as f32 + (i as f32 + 0.5) / 4.;
+                    let py = y as f32 + (j as f32 + 0.5) / 4.;
+                    if let Some(rgb) = sample(px, py) {
+                        for (channel, value) in sum.iter_mut().zip(rgb) {
+                            *channel += u32::from(value);
+                        }
+                        coverage += 1;
+                    }
+                }
+            }
+            output.extend(sum.map(|v| (v / coverage.max(1)) as u8));
+            output.push(((coverage * 255 + 8) / 16) as u8);
+        }
+    }
+    output
+}

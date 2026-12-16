@@ -1,0 +1,321 @@
+//! In-memory space map. A node stores one OS filename and compact parent and
+//! sibling indices. Reconstruct paths only for work in progress or visible rows.
+pub mod cleanup;
+pub mod duplicates;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod native;
+mod scan;
+
+use crate::files::label;
+pub use scan::{Options, scan};
+use serde::Serialize;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub type Id = u32;
+pub const ROOT: Id = 0;
+const NONE: Id = Id::MAX;
+#[cfg(windows)]
+type FileId = [u8; 16];
+#[cfg(target_os = "linux")]
+type FileId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Directory,
+    File,
+    /// An additional name for a file counted in another node.
+    Alias,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    Allocated,
+    Logical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Stamp {
+    id: FileId,
+    modified_ns: i64,
+    logical: u64,
+    allocated: u64,
+}
+
+#[derive(Debug)]
+struct Record {
+    name: OsString,
+    stamp: Stamp,
+    directory: bool,
+    may_link: bool,
+}
+
+#[derive(Debug)]
+pub struct Node {
+    name: OsString,
+    stamp: Stamp,
+    parent: Id,
+    first: Id,
+    next: Id,
+    pub files: u32,
+    pub kind: Kind,
+    pub partial: bool,
+}
+
+impl Node {
+    pub fn name(&self) -> &Path {
+        Path::new(&self.name)
+    }
+    pub fn parent(&self) -> Option<Id> {
+        (self.parent != NONE).then_some(self.parent)
+    }
+    pub fn bytes(&self, metric: Metric) -> u64 {
+        if self.kind == Kind::Alias {
+            return 0;
+        }
+        match metric {
+            Metric::Allocated => self.stamp.allocated,
+            Metric::Logical => self.stamp.logical,
+        }
+    }
+    pub fn modified(&self) -> i64 {
+        self.stamp.modified_ns.div_euclid(1_000_000_000)
+    }
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct Stats {
+    pub directories: u64,
+    pub unique_files: u64,
+    pub hard_link_aliases: u64,
+    pub links_skipped: u64,
+    pub mounts_skipped: u64,
+    pub special_skipped: u64,
+    pub errors: u64,
+    pub truncated: bool,
+    pub elapsed_ms: u128,
+}
+
+#[derive(Default)]
+struct Skipped {
+    links: u64,
+    mounts: u64,
+    special: u64,
+    errors: u64,
+}
+
+#[derive(Debug)]
+pub struct Scan {
+    pub root: PathBuf,
+    pub stats: Stats,
+    nodes: Vec<Node>,
+    volume: u64,
+}
+
+impl Scan {
+    pub fn node(&self, id: Id) -> &Node {
+        &self.nodes[id as usize]
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (Id, &Node)> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (i as Id, node))
+    }
+
+    pub fn children(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        let mut next = self.node(id).first;
+        std::iter::from_fn(move || {
+            if next == NONE {
+                return None;
+            }
+            let current = next;
+            next = self.node(next).next;
+            Some(current)
+        })
+    }
+
+    pub fn path(&self, mut id: Id) -> PathBuf {
+        let mut tail = Vec::new();
+        while id != ROOT {
+            let n = self.node(id);
+            tail.push(n.name());
+            id = n.parent;
+        }
+        let mut path = self.root.clone();
+        path.extend(tail.into_iter().rev());
+        path
+    }
+
+    pub fn largest(&self, metric: Metric, count: usize) -> Vec<Id> {
+        let mut ids: Vec<_> = self
+            .iter()
+            .filter(|(_, n)| n.kind == Kind::File)
+            .map(|(i, _)| i)
+            .collect();
+        self.rank(&mut ids, metric, count);
+        ids
+    }
+
+    pub fn rank(&self, ids: &mut Vec<Id>, metric: Metric, count: usize) {
+        let compare = |a: &Id, b: &Id| {
+            let (a, b) = (self.node(*a), self.node(*b));
+            b.bytes(metric)
+                .cmp(&a.bytes(metric))
+                .then_with(|| a.name.cmp(&b.name))
+        };
+        if count < ids.len() {
+            ids.select_nth_unstable_by(count, compare);
+            ids.truncate(count);
+        }
+        ids.sort_unstable_by(compare);
+    }
+
+    pub fn summary(&self, id: Id) -> Summary {
+        let n = self.node(id);
+        Summary {
+            path: label(&self.path(id)),
+            kind: n.kind,
+            files: n.files,
+            logical: n.bytes(Metric::Logical),
+            allocated: n.bytes(Metric::Allocated),
+            modified_unix: n.modified(),
+            partial: n.partial,
+        }
+    }
+
+    /// Every directory is allocated before its children. A reverse pass
+    /// avoids recursive traversals and one accumulator per active directory.
+    fn roll_up(&mut self) {
+        for i in (1..self.nodes.len()).rev() {
+            let (earlier, rest) = self.nodes.split_at_mut(i);
+            let child = &rest[0];
+            let parent = &mut earlier[child.parent as usize];
+            parent.stamp.logical = parent
+                .stamp
+                .logical
+                .saturating_add(child.bytes(Metric::Logical));
+            parent.stamp.allocated = parent
+                .stamp
+                .allocated
+                .saturating_add(child.bytes(Metric::Allocated));
+            parent.files = parent.files.saturating_add(child.files);
+            parent.partial |= child.partial;
+        }
+        self.nodes[0].partial |= self.stats.truncated;
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub path: String,
+    pub kind: Kind,
+    pub files: u32,
+    pub logical: u64,
+    pub allocated: u64,
+    pub modified_unix: i64,
+    pub partial: bool,
+}
+
+impl Scan {
+    /// Reopen only regular files and compare handle identity, size and mtime
+    /// to this snapshot. Hard links count once, but can't be cleanup targets.
+    fn reopen(&self, id: Id) -> std::io::Result<(std::fs::File, u64)> {
+        let n = self
+            .nodes
+            .get(id as usize)
+            .ok_or_else(|| crate::files::invalid("Unknown entry"))?;
+        if n.kind != Kind::File {
+            return Err(crate::files::invalid("Select an individual file"));
+        }
+        let file = crate::files::regular(&self.path(id))?;
+        let (volume, stamp, links) = native::file_info(&file)?;
+        if volume != self.volume || !n.stamp.same_file(stamp) {
+            return Err(crate::files::invalid("File changed since the scan"));
+        }
+        Ok((file, links))
+    }
+
+    pub fn open_file(&self, id: Id) -> std::io::Result<std::fs::File> {
+        self.reopen(id).map(|(file, _)| file)
+    }
+}
+
+impl Stamp {
+    fn same_file(self, other: Self) -> bool {
+        (self.id, self.modified_ns, self.logical) == (other.id, other.modified_ns, other.logical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::Control;
+    use std::fs;
+
+    #[test]
+    fn files_roll_up_once_and_verified_opens_decline_replacements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for folder in ["left", "right"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        let path = root.join("left/one");
+        fs::write(&path, b"abcdef").unwrap();
+        fs::hard_link(&path, root.join("right/alias")).unwrap();
+        fs::write(root.join("two"), b"xyz").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("cycle")).unwrap();
+        let tree = scan(root, Options::default(), &Control::default()).unwrap();
+        assert_eq!(tree.stats.errors, 0, "{tree:?}");
+        assert_eq!(tree.stats.directories, 3);
+        assert_eq!(tree.stats.hard_link_aliases, 1);
+        #[cfg(unix)]
+        assert_eq!(tree.stats.links_skipped, 1);
+        assert_eq!(tree.node(ROOT).bytes(Metric::Logical), 9);
+        assert_eq!(tree.node(ROOT).files, 2);
+        let largest = tree.largest(Metric::Logical, 1)[0];
+        assert_eq!(tree.node(largest).name(), Path::new("one"));
+        assert!(tree.open_file(largest).is_ok());
+        fs::write(&path, b"new").unwrap();
+        assert!(tree.open_file(largest).is_err());
+    }
+
+    #[test]
+    fn stop_and_partial_reports_are_explicit() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..15 {
+            fs::write(tmp.path().join(i.to_string()), b"data").unwrap();
+        }
+        let ctrl = Control::default();
+        let opts = Options {
+            workers: 2,
+            max_entries: 4,
+        };
+        let report = scan(tmp.path(), opts, &ctrl).unwrap();
+        assert!(report.stats.truncated && report.node(ROOT).partial);
+        assert_eq!(report.node(ROOT).files, 3);
+        ctrl.cancel();
+        assert!(scan(tmp.path(), opts, &ctrl).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sparse_files_preserve_logical_length_and_non_utf8_names() {
+        use std::os::unix::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let name = OsString::from_vec(vec![b'a', 0xff]);
+        let f = fs::File::create(tmp.path().join(&name)).unwrap();
+        f.set_len(128 << 20).unwrap();
+        let tree = scan(tmp.path(), Options::default(), &Control::default()).unwrap();
+        let file = tree.node(tree.children(ROOT).next().unwrap());
+        assert_eq!(file.name().as_os_str(), name);
+        assert_eq!(file.bytes(Metric::Logical), 128 << 20);
+        assert!(file.bytes(Metric::Allocated) < file.bytes(Metric::Logical));
+    }
+}

@@ -1,0 +1,165 @@
+use alacritty_terminal::{index::Side, selection::SelectionType, term::TermMode};
+use pirogue::terminal::{Palette, Size, Terminal};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+fn wait(term: &mut Terminal, check: impl Fn(&Terminal) -> bool, reason: &str) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        term.refresh();
+        if check(term) {
+            return;
+        }
+        term.display.changed.fill(false);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // Terminal text can contain private paths. Keep failure diagnostics local.
+    panic!(
+        "Timed out waiting for {reason}. PTY closed = {}, mode = {:?}",
+        term.exited(),
+        term.display.mode
+    );
+}
+
+#[test]
+fn native_shell_survives_resize_and_interrupt() {
+    pirogue::initialize_process().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("shell test ")
+        .tempdir()
+        .unwrap();
+    let exe = dir.path().join(if cfg!(windows) {
+        "piro tool.exe"
+    } else {
+        "piro tool"
+    });
+    std::fs::copy(env!("CARGO_BIN_EXE_piro"), &exe).unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let p = Palette::new([0; 16], 0xffffff, 0, 0xffffff);
+    let mut term = Terminal::start(
+        &exe,
+        vec!["shell".into()],
+        dir.path(),
+        Size::new(110, 28, 8, 18),
+        p,
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |s| s.display.text().contains("history") && s.display.text().contains('>'),
+        "initial prompt",
+    );
+    term.type_bytes(b"echo test''1234 | cat -\r".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().lines().any(|l| l.trim() == "test1234"),
+        "pipeline output",
+    );
+    let (row, col) = term
+        .display
+        .text()
+        .lines()
+        .enumerate()
+        .find_map(|(r, l)| l.find("test1234").map(|c| (r, c)))
+        .unwrap();
+    term.select(row, col, Side::Left, Some(SelectionType::Simple));
+    term.select(row, col + 7, Side::Right, None);
+    assert_eq!(term.copy().as_deref(), Some("test1234"));
+    term.resize(Size::new(81, 19, 10, 20));
+    term.type_bytes(b"echo discard".to_vec());
+    std::thread::sleep(Duration::from_millis(170));
+    term.type_bytes(vec![3]);
+    std::thread::sleep(Duration::from_millis(180));
+    term.type_bytes(b"echo after''interrupt\r".to_vec());
+    wait(
+        &mut term,
+        |s| {
+            s.display
+                .text()
+                .lines()
+                .any(|l| l.trim() == "afterinterrupt")
+        },
+        "second prompt",
+    );
+    assert_eq!(term.display.lines.len(), 19);
+    assert_eq!(term.display.lines[0].len(), 81);
+    term.type_bytes(b"exit\r".to_vec());
+    wait(&mut term, Terminal::exited, "shell exit");
+}
+
+#[test]
+#[ignore = "requires HOGWATCH_TEST_BIN and an isolated user config directory"]
+fn real_dashboard() {
+    pirogue::initialize_process().unwrap();
+    let path = std::env::var_os("HOGWATCH_TEST_BIN").unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let p = Palette::new([0; 16], 0xffffff, 0, 0xffffff);
+    let mut term = Terminal::start(
+        Path::new(&path),
+        vec!["--room".into()],
+        &std::env::current_dir().unwrap(),
+        Size::new(152, 44, 9, 18),
+        p,
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |s| s.display.text().contains("Situation Room"),
+        "Situation Room",
+    );
+    assert!(term.display.mode.intersects(TermMode::MOUSE_MODE));
+    term.type_bytes(b"\x1b[15~".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().contains("Combined") && s.display.text().contains("GPU"),
+        "agent capacity",
+    );
+    term.resize(Size::new(80, 24, 10, 20));
+    term.type_bytes(b"\x1b[18~".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().contains("Situation Room") && s.display.lines.len() == 24,
+        "compact Situation Room",
+    );
+    term.type_bytes(b"q".to_vec());
+    wait(&mut term, Terminal::exited, "dashboard exit");
+}
+
+#[test]
+fn narrow_prompt_stays_on_one_line_and_keeps_the_actual_directory() {
+    pirogue::initialize_process().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root
+        .path()
+        .join("folder with spaces and a very long name")
+        .join("bayou");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sentinel.txt"), "directory preserved\n").unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let mut term = Terminal::start(
+        Path::new(env!("CARGO_BIN_EXE_piro")),
+        vec!["shell".into()],
+        &dir,
+        Size::new(32, 12, 9, 18),
+        Palette::new([0; 16], 0xffffff, 0, 0xffffff),
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |s| s.display.text().lines().any(|l| l.contains("bayou >")),
+        "path and prompt on one narrow line",
+    );
+    term.type_bytes(b"cat sentinel.txt\r".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().contains("directory preserved"),
+        "read in the original working directory",
+    );
+    term.type_bytes(b"exit\r".to_vec());
+    wait(&mut term, Terminal::exited, "shell exit");
+}

@@ -1,0 +1,69 @@
+# Working on Pirogue
+
+Pirogue is an independent native Rust workbench. The `pirogue` desktop and the
+`piro` console share a library. Hogwatch is a separate optional program. Do not
+add copies of either program, personal settings, host inventories, captures or
+test documents to source control.
+
+## Orientation
+
+- `src/main.rs` and `src/ui/` own desktop startup, layout, commands and rendering.
+- `src/bin/piro.rs` and `src/cli.rs` own synchronous CLI parsing and output.
+- `src/shell/` passes argument tokens to native programs. Keep the system shell
+  opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
+- `src/search.rs` scans with bounded threads and reusable buffers. `src/files.rs`
+  is the shared path, text sanitation and regular-file boundary.
+- `src/preview/` decodes local text, documents, images, meshes and silent video.
+  Keep the PDF process budget, restricted media protocols and input limits.
+- `src/disk/` implements the compact index, duplicate detection, reviewed cleanup
+  and platform recovery. `src/apps/` handles application inventory and handoffs.
+- `tools/package.py` and `tools/notices.py` build and check standalone archives.
+  `tools/bench.py` generates a disposable workload and checks the totals.
+
+## Review requirements
+
+Keep terminal output, package records and filenames untrusted. Do not enable
+OSC 52, evaluate paths as shell fragments, execute registry uninstall strings,
+or allow a monitor to interpret paste or drag input as management shortcuts.
+Keep CLI diagnostics on stderr, handle broken pipes and bound all new output.
+UI work belongs on a background worker when it can block the event loop.
+Avoid holding the terminal lock while rendering or decoding. Document every
+unsafe operation and its lifetime, alignment, bounds and ownership arguments.
+
+Keep inspection independent from mutation. Preview by default. Require explicit
+confirmation and recheck identities when moving or purging files. Never fall back
+to a permanent delete or silently change recovery destinations. Test destructive
+paths only with newly created disposable files. Preserve confirmation and review
+when handing off app management to platform tools.
+
+## Validation
+
+Run on Windows x64 and Linux x86-64. Rust 1.93 or newer is required.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+cargo build --locked --release --bins
+python3 tools/package.py --output target/candidate
+```
+
+Use `py -3` for Python on Windows. Review native output at desktop and narrow
+sizes in an isolated graphical session. `pirogue --qa-shot target/check.png
+--size 1280x800` writes one new PNG. Combine it with `--open`, `--split`,
+`--apps` or `--room` as appropriate. Use a distinct name for each capture.
+The terminal launches real programs. Use a disposable working directory and
+isolated configuration. Verify actual output, interactions and focus behavior.
+Keep private evidence under `target/`.
+
+Opt-in tests require extra resources. Select each explicitly.
+
+- `cargo test --locked --test pty real_dashboard -- --ignored` needs
+  `HOGWATCH_TEST_BIN` set to a trusted local Hogwatch TUI executable and
+  an isolated local app-data or XDG configuration directory.
+- `cargo test --locked --lib preview:: -- --ignored` needs a disposable
+  two-page PDF in `PIROGUE_TEST_PDF` and a three-second 1920×1080, 30 fps
+  test video in `PIROGUE_TEST_VIDEO`, plus compatible FFmpeg and ffprobe.
+- The optional Windows recycling test moves and restores one newly created
+  test file using the real Recycle Bin. Only run it on a local volume that
+  supports recycling. Never empty the Recycle Bin as part of a test.

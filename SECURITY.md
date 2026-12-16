@@ -1,0 +1,61 @@
+# Security and trust boundaries
+
+Pirogue is an interactive development tool. Run it as a normal user, from a
+directory that other users cannot modify. Treat both programs, selected shell,
+PATH entries, optional companion tools and their parent folders as trusted code.
+Compare the archive checksum with a separately trusted copy. A checksum alone
+cannot verify who produced the download.
+
+## Terminal
+
+- A shell has the privileges, network access, credentials and filesystem access
+  of its user. Inspect commands before running them. Use argument arrays when
+  invoking `piro` programmatically. Never interpolate search hits, filenames,
+  package names or agent tasks into a script.
+- The default shell keeps history in process memory for the current session.
+  A program launched in it may keep its own history or logs.
+- OSC 52 clipboard access is disabled. Pasting multiple lines requires review.
+  A program can still interpret any individual key, pasted character or mouse
+  gesture as an action. Pasting is disabled in dedicated Hogwatch tabs.
+- Protect screenshots, clipboard contents, command output and machine-readable
+  reports. They can contain real paths, file contents, usage histories and
+  machine activity. Terminal output can also present misleading text.
+
+## Local previews
+
+Preview only files you are comfortable processing locally. File size, parser and
+rendering limits reduce resource use. A PDF worker runs under a Windows Job
+Object or Linux resource limits. Those limits constrain resource consumption
+and do not provide a privilege boundary. Other formats may be parsed in the
+application process. The application does not need an Office installation or
+execute document macros.
+
+Use current builds of FFmpeg and ffprobe from a trusted source. The optional
+video decoder gets a local input handle and a restricted protocol selection.
+An external decoder is still a native process with the user's permissions.
+Do not point `PIROGUE_MEDIA_DIR` or `PIROGUE_HOGWATCH_TUI` into a download,
+temporary directory or untrusted checkout.
+
+## File operations and apps
+
+- Scanning and preview do not authorize cleanup. Keep backups. Close programs
+  using the selected files. Check every path, size and recovery destination.
+  Cache and temporary locations can contain drafts and work in progress.
+- Cleanup tracks individual files and rejects links and identity changes.
+  Avoid concurrently modified or hostile directory trees. A scan cannot freeze
+  a live filesystem or prove that no other process needs a file.
+- Windows recycling can be refused. Separate Pirogue Recovery is local,
+  same-volume storage and is not a backup. Restore requires an available
+  original destination. Purging a saved copy permanently removes it. On
+  Linux use the desktop Trash to manage the moved files.
+- Package history is evidence with gaps. Never infer that an application is
+  safe to remove solely from an unknown launch date or its reported size.
+  Confirm the publisher, package, scope and dependency changes in the platform
+  tool. System packages can affect other users.
+
+## Reporting a problem
+
+Send the maintainer a private report with the platform, version, reproduction
+steps and a synthetic fixture where possible. Remove user names, host names,
+paths, command lines, document data and credentials. Do not upload a dump or
+real application inventory to a public issue.

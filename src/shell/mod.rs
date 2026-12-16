@@ -1,0 +1,446 @@
+//! Interactive, native shell. Commands are passed directly as argv. Never
+//! hand user input to a command interpreter as a command string.
+mod editor;
+mod parse;
+
+use crate::files::{self, bytes, clean, date, invalid, label, unsafe_char};
+pub use parse::quoted;
+use rustyline::{Config, Editor, error::ReadlineError, hint::HistoryHinter, history::MemHistory};
+use std::env;
+use std::ffi::OsString;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use unicode_width::UnicodeWidthChar;
+
+const TOOLS: &[&str] = &["grep", "find", "disk", "apps", "clean", "recovery"];
+const BUILTINS: &[&str] = &[
+    "cd", "pwd", "ls", "cat", "echo", "clear", "exit", "help", "grep", "find", "disk", "apps",
+    "clean", "recovery",
+];
+const HELP: &str =
+    "Piro shell     Tab completes paths   Ctrl+R searches this session   Ctrl+D exits
+
+  cd [DIR]   cd -       Change directory or go back
+  ls [DIR]   pwd        List files or show the current directory
+  cat FILE   echo ...   Read text or print arguments
+  clear      exit       Clear the screen or close the shell
+  grep  find  disk  apps  clean  recovery     Built-in tools • piro --help
+
+Run programs by name from PATH or give an explicit path.
+Use | for pipelines and && to continue on success. Backslashes stay literal.
+Quote with ' or \", doubling a quote to insert it. No implicit substitutions.
+Use an explicit system shell for scripting, background jobs and redirection.";
+
+pub fn run(args: &[OsString]) -> io::Result<u8> {
+    match args {
+        [tool, name, rest @ ..] if tool == "--builtin" => {
+            return write_builtin(name.to_str().unwrap_or(""), rest);
+        }
+        [option, script] if option == "-c" => {
+            return Session::default()
+                .execute(script.to_str().ok_or_else(|| invalid("Expected UTF-8"))?);
+        }
+        [] => (),
+        _ => return Err(invalid("Usage: piro shell [-c COMMAND]")),
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(invalid(
+            "An interactive terminal is required. For a command use piro shell -c.",
+        ));
+    }
+    handle_interrupts()?;
+    interactive().map_err(io::Error::other)
+}
+
+#[cfg(windows)]
+fn handle_interrupts() -> io::Result<()> {
+    use windows::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
+    unsafe extern "system" fn on_signal(kind: u32) -> windows_core::BOOL {
+        (kind == CTRL_C_EVENT).into()
+    }
+    // SAFETY: the callback is a stateless function valid for the process lifetime.
+    // A handler (unlike setting the ignore flag) isn't inherited by new children.
+    unsafe { SetConsoleCtrlHandler(Some(on_signal), true) }.map_err(io::Error::other)
+}
+
+#[cfg(target_os = "linux")]
+fn handle_interrupts() -> io::Result<()> {
+    use signal_hook::{consts::signal::SIGINT, flag};
+    // The foreground process group receives Ctrl+C. exec resets a handled
+    // signal to its default disposition in each child.
+    static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    flag::register(SIGINT, &INTERRUPTED).map(|_| ())
+}
+
+fn welcome(columns: u16) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let title = format!("Piro  {version}");
+    let hint = [
+        "Tab completes   Ctrl+R history   help lists commands",
+        "Tab paths   Ctrl+R history   help",
+        "Ctrl+R history",
+        "help",
+    ]
+    .into_iter()
+    .find(|s| title.len() + 4 + s.len() < usize::from(columns));
+    match hint {
+        Some(help) => format!("\x1b[1;36mPiro\x1b[0m  {version}    \x1b[90m{help}\x1b[0m"),
+        None if title.len() < usize::from(columns) => title,
+        None if columns > 4 => "Piro".into(),
+        None => String::new(),
+    }
+}
+
+/// Keep the end of the directory visible and leave at least a third of a
+/// narrow pane free for typing. Only shorten the already sanitized label.
+fn prompt_path(mut path: String, columns: u16, marker: &str) -> String {
+    let cols = usize::from(columns);
+    let budget = cols
+        .saturating_sub((cols / 3).min(20) + marker.len() + " > ".len())
+        .min(54);
+    if budget == 0 {
+        return String::new();
+    }
+    let mut width = 0;
+    let mut start = path.len();
+    for (idx, ch) in path.char_indices().rev() {
+        let cells = ch.width().unwrap_or(1);
+        width += cells;
+        if width > budget {
+            path.replace_range(..start, "…");
+            break;
+        }
+        // Reserve one cell for the ellipsis only if we have to truncate.
+        // Avoid starting the suffix with a combining mark.
+        if width < budget && cells != 0 {
+            start = idx;
+        }
+    }
+    path
+}
+
+fn interactive() -> rustyline::Result<u8> {
+    let config = Config::builder()
+        .history_ignore_space(true)
+        .max_history_size(1000)?
+        .build();
+    let mut editor = Editor::<editor::Assist, MemHistory>::with_history(config, MemHistory::new())?;
+    editor.set_helper(Some(editor::Assist(HistoryHinter::new())));
+    let mut session = Session::default();
+    let columns = editor.dimensions().map_or(80, |(cols, _)| cols);
+    println!("{}", welcome(columns));
+    let mut status = 0;
+    loop {
+        let dir = env::current_dir()
+            .map(|p| label(&p))
+            .unwrap_or_else(|_| "?".into());
+        let marker = if status == 0 {
+            "".into()
+        } else {
+            format!(" [{status}]")
+        };
+        let columns = editor.dimensions().map_or(80, |(cols, _)| cols);
+        let dir = prompt_path(dir, columns, &marker);
+        let text = format!("{dir}{marker} > ");
+        let ansi = format!("\x1b[1;36m{dir}\x1b[0;31m{marker}\x1b[0;32m > \x1b[0m");
+        match editor.readline(&(text.as_str(), ansi.as_str())) {
+            Ok(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if !line.chars().any(unsafe_char) {
+                    editor.add_history_entry(line.as_str())?;
+                }
+                match session.execute(&line) {
+                    Ok(s) => status = s,
+                    Err(e) => {
+                        eprintln!("\x1b[31mpiro\x1b[0m  {}", clean(&e.to_string()));
+                        status = 1;
+                    }
+                }
+                if session.exiting {
+                    return Ok(status);
+                }
+            }
+            Err(ReadlineError::Interrupted) => {
+                status = 130;
+            }
+            Err(ReadlineError::Eof) => return Ok(0),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Session {
+    previous: Option<PathBuf>,
+    exiting: bool,
+}
+impl Session {
+    fn execute(&mut self, line: &str) -> io::Result<u8> {
+        let mut status = 0;
+        for stages in parse::line(line)? {
+            let first = &stages[0];
+            if stages.len() > 1
+                && stages
+                    .iter()
+                    .any(|stage| matches!(stage[0].as_str(), "cd" | "exit" | "clear"))
+            {
+                return Err(invalid("cd, exit and clear need a standalone command"));
+            }
+            match first[0].as_str() {
+                "exit" if first.len() == 1 => {
+                    self.exiting = true;
+                    break;
+                }
+                "clear" if first.len() == 1 => {
+                    print!("\x1b[2J\x1b[H");
+                    io::stdout().flush()?;
+                }
+                "exit" | "clear" => return Err(invalid("This command takes no arguments")),
+                "cd" => {
+                    let dest = match &first[1..] {
+                        [] => files::home().ok_or_else(|| invalid("Home directory unavailable"))?,
+                        [arg] if arg == "-" => self
+                            .previous
+                            .clone()
+                            .ok_or_else(|| invalid("No previous directory"))?,
+                        [arg] => PathBuf::from(arg),
+                        _ => return Err(invalid("Use cd [DIRECTORY]")),
+                    };
+                    let prev = env::current_dir().ok();
+                    env::set_current_dir(dest)?;
+                    self.previous = prev;
+                }
+                _ => status = pipeline(stages)?,
+            }
+            if status != 0 {
+                break;
+            }
+        }
+        Ok(status)
+    }
+}
+
+fn pipeline(stages: parse::Pipeline) -> io::Result<u8> {
+    let count = stages.len();
+    let commands = stages
+        .iter()
+        .map(|args| program(args))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut children: Vec<Child> = Vec::with_capacity(count);
+    for (i, mut cmd) in commands.into_iter().enumerate() {
+        if let Some(prev) = children.last_mut()
+            && let Some(out) = prev.stdout.take()
+        {
+            cmd.stdin(out);
+        }
+        if i + 1 < count {
+            cmd.stdout(Stdio::piped());
+        }
+        match cmd.spawn() {
+            Ok(child) => children.push(child),
+            Err(e) => {
+                drop(cmd);
+                for mut c in children {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                return Err(e);
+            }
+        }
+    }
+    let mut last = Ok(0);
+    for mut child in children {
+        let result = child
+            .wait()
+            .map(|s| s.code().unwrap_or(130).clamp(0, 255) as u8);
+        if last.is_ok() {
+            last = result;
+        }
+    }
+    last
+}
+
+fn program(args: &[String]) -> io::Result<Command> {
+    let name = args[0].as_str();
+    let mut cmd = if TOOLS.contains(&name) || name == "piro" || BUILTINS.contains(&name) {
+        let mut cmd = Command::new(env::current_exe()?);
+        if name != "piro" {
+            if !TOOLS.contains(&name) {
+                cmd.args(["shell", "--builtin"]);
+            }
+            cmd.arg(name);
+        }
+        cmd
+    } else {
+        Command::new(resolve_program(name)?)
+    };
+    cmd.args(&args[1..]);
+    #[cfg(unix)]
+    if let Ok(dir) = env::current_dir() {
+        cmd.env("PWD", dir);
+    }
+    Ok(cmd)
+}
+
+/// Resolve an explicit command without implicitly searching the workspace.
+pub fn resolve_program(name: &str) -> io::Result<PathBuf> {
+    let path = Path::new(name);
+    let check = |p: PathBuf| -> Option<PathBuf> {
+        #[cfg(windows)]
+        let p = match p.extension() {
+            None => p.with_extension("exe"),
+            Some(s) if s.eq_ignore_ascii_case("exe") || s.eq_ignore_ascii_case("com") => p,
+            _ => return None, // no implicit cmd.exe for batch files
+        };
+        let meta = p.metadata().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        meta.is_file().then_some(p)
+    };
+    let found = if path.components().count() != 1 || path.is_absolute() {
+        check(std::path::absolute(path)?)
+    } else {
+        env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .find_map(|dir| check(dir.join(path)))
+    };
+    found.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "No executable found for {}. Check PATH or give an explicit path.",
+                clean(name)
+            ),
+        )
+    })
+}
+
+fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match (name, args) {
+        ("help", []) => writeln!(out, "{HELP}")?,
+        ("pwd", []) => writeln!(out, "{}", label(&env::current_dir()?))?,
+        ("echo", _) => {
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(out, " ")?;
+                }
+                write!(out, "{}", clean(&arg.to_string_lossy()))?;
+            }
+            writeln!(out)?;
+        }
+        ("ls", [] | [_]) => {
+            let path = args.first().map_or(Path::new("."), Path::new);
+            let mut list = Vec::new();
+            for entry in std::fs::read_dir(path)?.take(100_001).flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                let dir = meta.is_dir();
+                let link = files::is_link(&meta);
+                let mut name = clean(&entry.file_name().to_string_lossy());
+                if link {
+                    name.push('@')
+                } else if dir {
+                    name.push(std::path::MAIN_SEPARATOR)
+                }
+                list.push((!dir, name, meta));
+            }
+            if list.len() > 100_000 {
+                return Err(invalid("More than 100,000 entries. Use find instead."));
+            }
+            list.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
+            for (file, name, meta) in list {
+                let size = if file {
+                    bytes(meta.len())
+                } else {
+                    "DIR".into()
+                };
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(files::epoch)
+                    .map_or_else(|| "—".into(), date);
+                writeln!(out, "{modified:<10}   {size:>11}   {name}")?;
+            }
+        }
+        ("cat", [path]) if path == "-" => show_text(&mut out, io::stdin().lock())?,
+        ("cat", [path]) => show_text(&mut out, files::regular(Path::new(path))?)?,
+        _ => return Err(invalid("Invalid built-in arguments. Try help.")),
+    }
+    out.flush()?;
+    Ok(0)
+}
+
+fn show_text(out: &mut dyn Write, reader: impl io::Read) -> io::Result<()> {
+    let data = files::read_limited(reader, 8 * 1024 * 1024)?;
+    let s = std::str::from_utf8(&data).map_err(|_| invalid("Expected UTF-8 text"))?;
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\r' if it.peek() == Some(&'\n') => (),
+            '\t' | '\n' => write!(out, "{c}")?,
+            c if unsafe_char(c) => write!(out, "�")?,
+            _ => write!(out, "{c}")?,
+        }
+    }
+    if !s.ends_with('\n') {
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn prompt_reserves_edit_space_for_long_and_wide_directories() {
+        use unicode_width::UnicodeWidthStr;
+        for cols in 15..=132 {
+            for marker in ["", " [255]"] {
+                let dir = prompt_path(
+                    "/lab/測試/e\u{301}/more/folder/project".into(),
+                    cols,
+                    marker,
+                );
+                let cells = dir.width() + marker.len() + 3;
+                assert!(cells + usize::from((cols / 3).min(20)) <= usize::from(cols));
+                assert!(!dir.starts_with("…\u{301}"));
+                if cols >= 32 {
+                    assert!(dir.ends_with("project"));
+                }
+            }
+        }
+        assert_eq!(prompt_path("bayou".into(), 12, ""), "bayou");
+        assert_eq!(prompt_path("bayous".into(), 12, ""), "…yous");
+        assert_eq!(prompt_path("a".repeat(500), 1, ""), "");
+    }
+
+    #[test]
+    fn opening_line_fits_even_in_narrow_panes() {
+        let escapes = regex::Regex::new(r"\x1b\[[0-9;]+m").unwrap();
+        for cols in 1..=132 {
+            let greeting = welcome(cols);
+            let line = escapes.replace_all(&greeting, "");
+            assert!(line.len() < usize::from(cols));
+            if cols >= 20 {
+                assert!(line.starts_with("Piro"));
+            }
+        }
+        assert!(welcome(52).contains("history"));
+    }
+
+    #[test]
+    fn builtin_text_cannot_set_titles_or_paste() {
+        let mut out = Vec::new();
+        show_text(&mut out, &b"demo\r\n\x1b]52;c;data\x07"[..]).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "demo\n�]52;c;data�\n");
+        assert!(resolve_program("no-such-executable-here.test").is_err());
+    }
+}
