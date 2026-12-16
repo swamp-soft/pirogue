@@ -1,6 +1,7 @@
 mod apps;
 mod browser;
 mod capture;
+pub(crate) mod chrome;
 mod find;
 mod icon;
 mod monitor;
@@ -13,7 +14,7 @@ mod widgets;
 
 use apps::Apps;
 use capture::Capture;
-use eframe::egui::{self, Align, Align2, Key, Layout, Modifiers, Rect, RichText, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Key, Layout, Modifiers, Rect, Ui, pos2, vec2};
 use icon::Icon;
 use std::path::PathBuf;
 use style::{Paint, Theme, sans, strong};
@@ -92,6 +93,7 @@ pub struct Workbench {
 impl Workbench {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: crate::Options) -> Self {
         let ctx = &cc.egui_ctx;
+        chrome::install(cc, opts.native_frame);
         style::fonts(ctx);
         opts.theme.apply(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -192,74 +194,220 @@ impl Workbench {
         ctx.request_repaint();
     }
     fn header(&mut self, ui: &mut Ui, p: Paint, intent: &mut Option<Intent>) {
-        let wide = ui.available_width() > 1010.;
-        let compact = ui.available_width() < 815.;
-        let tiny = ui.available_width() < 639.;
-        ui.spacing_mut().item_spacing.x = 4.;
-        ui.horizontal_centered(|ui| {
-            ui.image((self.logo.id(), vec2(32., 32.)));
-            if !tiny {
-                ui.label(RichText::new("Pirogue").font(strong(21.)).color(p.text));
-                ui.add_space(if wide { 20. } else { 9. });
-            }
-            for (i, page) in Page::ALL.into_iter().enumerate() {
-                let selected = page == self.page;
-                let name = if compact && !selected {
-                    ""
+        let bar = ui.max_rect();
+        let ink = chrome::Ink {
+            text: p.secondary,
+            hover: p.hover,
+            line: p.line,
+            danger: p.rose,
+            on_danger: p.base,
+        };
+        ui.painter().hline(
+            bar.x_range(),
+            bar.bottom() - 0.5,
+            egui::Stroke::new(1_f32, p.line),
+        );
+        chrome::title_bar(ui, bar, ink, !self.storage.busy(), |ui, r| {
+            let cy = r.center().y;
+            let size = r.width();
+            let mark = Rect::from_center_size(pos2(r.left() + 25., cy), vec2(26., 26.));
+            ui.painter().image(
+                self.logo.id(),
+                mark,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
+            // Keep every page target fixed when changing pages. At small sizes
+            // the page name takes the place of the wordmark.
+            let mut left = mark.right() + 7.;
+            let compact = size < 700.;
+            let (heading, points) = if compact {
+                (self.page.name(), 15.)
+            } else {
+                ("Pirogue", 17.5)
+            };
+            ui.painter().text(
+                pos2(left, cy),
+                Align2::LEFT_CENTER,
+                heading,
+                strong(points),
+                p.text,
+            );
+            left += 82.;
+            ui.painter()
+                .vline(left, cy - 9. ..=cy + 9., egui::Stroke::new(1_f32, p.line));
+            left += if compact { 7. } else { 12. };
+            let title_end = left - 3.;
+            let label = strong(13.);
+            let pages = Page::ALL.map(|page| {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(page.name().into(), label.clone(), p.text);
+                (page, galley)
+            });
+            let all_width: f32 = pages.iter().map(|(_, g)| g.size().x + 42.).sum();
+            let full = !compact && r.right() - left > all_width + 135.;
+            for (index, (page, galley)) in pages.into_iter().enumerate() {
+                let active = page == self.page;
+                let named = full;
+                let width = if named { galley.size().x + 40. } else { 32. };
+                let rect = Rect::from_center_size(pos2(left + width * 0.5, cy), vec2(width, 32.));
+                let hit = ui.interact(rect, ui.id().with(("page", index)), egui::Sense::click());
+                hit.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        ui.is_enabled(),
+                        active,
+                        page.name(),
+                    )
+                });
+                let over = hit.hovered() || hit.has_focus();
+                let painter = ui.painter();
+                if active || over {
+                    painter.rect_filled(rect, 7., if over { p.hover } else { p.tint });
+                }
+                if active {
+                    let y = r.bottom() - 1.;
+                    painter.hline(
+                        rect.shrink(8.).x_range(),
+                        y,
+                        egui::Stroke::new(2_f32, p.accent),
+                    );
+                }
+                let color = if active {
+                    p.accent
+                } else if over {
+                    p.text
                 } else {
-                    page.name()
+                    p.secondary
                 };
-                let r = w::action(
-                    ui,
-                    p,
+                icon::draw(
+                    painter,
                     page.icon(),
-                    name,
-                    if selected { Tone::Active } else { Tone::Quiet },
+                    pos2(rect.left() + 16., cy),
+                    16.,
+                    color,
                 );
+                if named {
+                    painter.galley_with_override_text_color(
+                        pos2(rect.left() + 30., cy - galley.size().y * 0.5),
+                        galley,
+                        color,
+                    );
+                }
                 if page == Page::Terminal {
-                    if let Some(path) = r.dnd_release_payload::<PathBuf>() {
+                    if let Some(path) = hit.dnd_release_payload::<PathBuf>() {
                         *intent = Some(Intent::Insert((*path).clone()));
-                    } else if r.dnd_hover_payload::<PathBuf>().is_some() {
-                        ui.painter().rect_stroke(
-                            r.rect,
+                    } else if hit.dnd_hover_payload::<PathBuf>().is_some() {
+                        painter.rect_stroke(
+                            rect,
                             7.,
                             egui::Stroke::new(2_f32, p.accent),
                             egui::StrokeKind::Inside,
                         );
                     }
                 }
-                if r.on_hover_text(format!("{}    Ctrl+Shift+{}", page.name(), i + 1))
+                if hit
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{}    Ctrl+Shift+{}", page.name(), index + 1))
                     .clicked()
                 {
                     *intent = Some(Intent::Page(page));
                 }
+                left = rect.right() + 2.;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if w::action(
+            let space = r.right() - left;
+            let mut tools = w::area(
+                ui,
+                "title-tools",
+                Rect::from_min_max(pos2(left, r.top()), r.max),
+            );
+            let mut end = r.right();
+            tools.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
+                ui.add_space(3.);
+                let theme = w::action(
                     ui,
                     p,
                     Icon::Palette,
-                    if wide { self.theme.name() } else { "" },
+                    if space > 350. { self.theme.name() } else { "" },
                     Tone::Quiet,
-                )
-                .on_hover_text("Themes")
-                .clicked()
-                {
+                );
+                theme.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Themes")
+                });
+                if theme.on_hover_text("Themes").clicked() {
                     self.overlay = Some(palette::Palette::new(Overlay::Theme));
                 }
-                if w::action(
-                    ui,
-                    p,
+                let available = ui.cursor().right() - left - 42.;
+                let width = if available >= 206. {
+                    (available * 0.68).clamp(206., 310.)
+                } else if available >= 116. {
+                    116.
+                } else {
+                    32.
+                };
+                let rect = ui
+                    .allocate_exact_size(vec2(width, 30.), egui::Sense::hover())
+                    .0;
+                let hit = ui.interact(
+                    rect,
+                    egui::Id::new("commands-launcher"),
+                    egui::Sense::click(),
+                );
+                end = rect.left();
+                let hot = hit.hovered() || hit.has_focus();
+                let painter = ui.painter();
+                painter.rect(
+                    rect,
+                    7.,
+                    if hot { p.hover } else { p.raised },
+                    egui::Stroke::new(1_f32, if hot { p.accent } else { p.line }),
+                    egui::StrokeKind::Inside,
+                );
+                icon::draw(
+                    painter,
                     Icon::Command,
-                    if wide { "Commands   Ctrl Shift P" } else { "" },
-                    Tone::Normal,
-                )
-                .on_hover_text("Command palette    Ctrl+Shift+P")
-                .clicked()
+                    pos2(rect.left() + 16., cy),
+                    16.,
+                    p.secondary,
+                );
+                if width > 40. {
+                    painter.text(
+                        pos2(rect.left() + 31., cy),
+                        Align2::LEFT_CENTER,
+                        "Commands",
+                        sans(13.),
+                        p.text,
+                    );
+                    if width >= 206. {
+                        let key =
+                            Rect::from_center_size(pos2(rect.right() - 46., cy), vec2(79., 20.));
+                        painter.rect_filled(key, 4., p.surface);
+                        painter.text(
+                            key.center(),
+                            Align2::CENTER_CENTER,
+                            "Ctrl+Shift+P",
+                            sans(11.5),
+                            p.secondary,
+                        );
+                    }
+                }
+                hit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Commands")
+                });
+                if hit
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Command palette    Ctrl+Shift+P")
+                    .clicked()
                 {
                     self.overlay = Some(palette::Palette::new(Overlay::Commands));
                 }
             });
+            [
+                Rect::from_min_max(r.min, pos2(title_end, r.bottom())),
+                Rect::from_min_max(pos2(left + 1., r.top()), pos2(end - 2., r.bottom())),
+            ]
         });
     }
     fn status(&self, ui: &mut Ui, p: Paint) {
@@ -353,13 +501,9 @@ impl eframe::App for Workbench {
             });
         }
         egui::TopBottomPanel::top("bar")
-            .exact_height(56.)
+            .exact_height(48.)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
-            )
+            .frame(egui::Frame::new().fill(p.surface))
             .show(ctx, |ui| self.header(ui, p, &mut intent));
         egui::TopBottomPanel::bottom("status")
             .exact_height(28.)
@@ -370,7 +514,8 @@ impl eframe::App for Workbench {
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ctx, |ui| self.status(ui, p));
-        let inset = if ctx.content_rect().width() < 760. {
+        let terminal = self.page == Page::Terminal;
+        let inset = if terminal || ctx.content_rect().width() < 760. {
             12
         } else {
             22
@@ -379,7 +524,10 @@ impl eframe::App for Workbench {
             .frame(
                 egui::Frame::new()
                     .fill(p.base)
-                    .inner_margin(egui::Margin::symmetric(inset, 16)),
+                    .inner_margin(egui::Margin::symmetric(
+                        inset,
+                        if terminal { 7 } else { 16 },
+                    )),
             )
             .show(ctx, |ui| match self.page {
                 Page::Apps => self.apps.show(ui, p, &mut intent, self.overlay.is_none()),
@@ -429,5 +577,122 @@ pub fn app_icon() -> egui::IconData {
         width: 64,
         height: 64,
         rgba: ICON.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use egui::{Context, Event, PointerButton, Pos2, RawInput, ViewportId};
+
+    fn render_header(
+        app: &mut Workbench,
+        ctx: &Context,
+        width: f32,
+        pointer: Option<(Pos2, bool)>,
+    ) -> ([Rect; 5], Rect, Option<Intent>) {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 420.));
+        let mut events = vec![];
+        if let Some((pos, pressed)) = pointer {
+            events.push(Event::PointerMoved(pos));
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let mut intent = None;
+        let mut pages = [Rect::NOTHING; 5];
+        let mut launcher = Rect::NOTHING;
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("test-header")
+                    .exact_height(48.)
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        app.header(ui, app.theme.paint(), &mut intent);
+                        // Query during the pass. Once egui swaps its pass buffers,
+                        // read_response can also see stale geometry from before a resize.
+                        pages = std::array::from_fn(|index| {
+                            ctx.read_response(ui.id().with(("page", index)))
+                                .unwrap()
+                                .rect
+                        });
+                        launcher = ctx
+                            .read_response(egui::Id::new("commands-launcher"))
+                            .unwrap()
+                            .rect;
+                    });
+            },
+        );
+        assert!(
+            output.viewport_output[&ViewportId::ROOT]
+                .commands
+                .is_empty()
+        );
+        assert!(
+            pages
+                .windows(2)
+                .all(|pair| pair[0].right() <= pair[1].left())
+        );
+        assert!(
+            pages[0].left() >= 110. && pages[4].right() + 8. <= launcher.left(),
+            "navigation crowding at {width}"
+        );
+        assert!(launcher.right() <= width - 150.);
+        (pages, launcher, intent)
+    }
+
+    #[test]
+    fn changing_pages_keeps_each_target_stable_and_commands_clickable() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let opts = crate::Options {
+            page: Page::Terminal,
+            theme: Theme::Bayou,
+            profile: pirogue::terminal::Profile::Piro,
+            command: None,
+            monitor: None,
+            split: None,
+            root: PathBuf::new(),
+            file: None,
+            query: String::new(),
+            shot: None,
+            qa_overlay: None,
+            size: [900., 540.],
+            native_frame: false,
+        };
+        let mut app = Workbench::new(&cc, opts);
+        // Draw only the header. These events never start a PTY or touch the desktop.
+        for width in [
+            560., 670., 749., 750., 845., 846., 900., 1120., 1440., 2160.,
+        ] {
+            let (pages, launcher, _) = render_header(&mut app, &ctx, width, None);
+            for (target, page) in pages.into_iter().zip(Page::ALL) {
+                let down = Some((target.center(), true));
+                let up = Some((target.center(), false));
+                assert_eq!(render_header(&mut app, &ctx, width, down).0, pages);
+                let (current, _, choice) = render_header(&mut app, &ctx, width, up);
+                assert_eq!(current, pages);
+                assert!(
+                    matches!(choice,Some(Intent::Page(p)) if p==page),
+                    "{width} {page:?}"
+                );
+                app.page = page;
+            }
+            for pressed in [true, false] {
+                render_header(&mut app, &ctx, width, Some((launcher.center(), pressed)));
+            }
+            assert!(
+                app.overlay.take().is_some(),
+                "Missing overlay width {width} at {launcher:?}"
+            );
+        }
     }
 }

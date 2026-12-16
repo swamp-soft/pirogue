@@ -2204,7 +2204,7 @@ dependencies = [
 
 [[package]]
 name = "pirogue"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "arabic",
@@ -2222,6 +2222,7 @@ dependencies = [
  "memchr",
  "pulldown-cmark",
  "quick-xml 0.42.0",
+ "raw-window-handle",
  "regex",
  "regex-syntax",
  "rustix 1.1.6",

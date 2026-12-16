@@ -22,6 +22,7 @@ pub struct Options {
     shot: Option<PathBuf>,
     qa_overlay: Option<ui::Overlay>,
     size: [f32; 2],
+    native_frame: bool,
 }
 
 fn parse() -> io::Result<Options> {
@@ -39,6 +40,7 @@ fn parse() -> io::Result<Options> {
         shot: None,
         qa_overlay: None,
         size: [1360., 850.],
+        native_frame: false,
     };
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| invalid("Expected an option"))?;
@@ -112,6 +114,7 @@ fn parse() -> io::Result<Options> {
                     _ => return Err(invalid("Expected --qa-overlay commands or themes")),
                 });
             }
+            "--native-frame" => options.native_frame = true,
             "--size" => {
                 let v = next()?;
                 let (width, height) = v
@@ -232,6 +235,7 @@ fn start(worker: bool) -> io::Result<()> {
         if flag == "--help" || flag == "-h" {
             return report(
                 "pirogue [--cwd DIR] [--size WIDTHxHEIGHT] [--theme THEME]
+  --native-frame   Use the system title bar and borders
   --profile piro|system   --split vertical|horizontal   -e PROGRAM [ARG...]
   --files   --open FILE   --search   --storage   --apps   --query TERMS
   --room   --agent-view   --hardware-view   --display-view   (Hogwatch)
@@ -250,6 +254,7 @@ fn start(worker: bool) -> io::Result<()> {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
+            .with_decorations(options.native_frame)
             .with_app_id("pirogue")
             .with_icon(ui::app_icon())
             .with_inner_size(options.size)

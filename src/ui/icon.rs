@@ -117,12 +117,10 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, c: Color32) {
             ));
         }
         Command => {
-            rect(8., 8., 16., 16., 0.);
-            for x in [5., 19.] {
-                for y in [5., 19.] {
-                    circle(x, y, 3.);
-                }
-            }
+            line(&[[3., 7.], [8., 12.], [3., 17.]]);
+            seg(12., 7., 21., 7.);
+            seg(12., 12., 19., 12.);
+            seg(12., 17., 21., 17.);
         }
         Plus => plus(),
         Close => {

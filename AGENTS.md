@@ -11,6 +11,8 @@ test documents to source control.
 - `src/bin/piro.rs` and `src/cli.rs` own synchronous CLI parsing and output.
 - `src/shell/` passes argument tokens to native programs. Keep the system shell
   opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
+- `src/ui/chrome.rs` handles window controls and native hit tests. Hogwatch
+  builds independently with a matching copy under `app/src/ui/`.
 - `src/search.rs` scans with bounded threads and reusable buffers. `src/files.rs`
   is the shared path, text sanitation and regular-file boundary.
 - `src/preview/` decodes local text, documents, images, meshes and silent video.
@@ -74,6 +76,8 @@ Opt-in tests require extra resources. Select each explicitly.
   compares file names and line positions in disposable fixtures. On Windows,
   run `py -3 tools/check_search.py target/release/piro.exe`. Pass the extracted
   CLI path to check a release archive.
+- `cargo test --locked --bin pirogue hidden_frame_routes_native_hits -- --ignored`
+  verifies Windows hit targets using a private hidden window.
 - On Windows, `py -3 tools/check_console.py target/debug` verifies the desktop
   CLI in an isolated hidden console and sends Ctrl+C only after checking that
   every attached process belongs to that test.

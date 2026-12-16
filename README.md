@@ -86,6 +86,16 @@ trusted npm shim. Command Prompt applies its own quoting and expansion rules.
 
 ## Working in the desktop
 
+Window controls share the navigation bar. Drag the logo, title or empty space
+between navigation and Commands to move the window. Double-click there to
+maximize or restore. The page icons stay in the same positions when a narrow
+window shows the selected page in the title. Use `pirogue --native-frame`
+to let the system supply the title bar and borders instead.
+
+Use **+** beside the tabs to open a shell. Click **×** on a tab or middle-click
+the tab to request closing it. The upper-right **×** closes the whole window.
+Wait for any running storage operation to finish before closing the app.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Shift+P | Search commands, themes and optional Hogwatch views |

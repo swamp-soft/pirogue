@@ -586,10 +586,13 @@ impl Tabs {
         let minimal = width < 790.;
         let rect = ui.allocate_exact_size(vec2(width, 35.), Sense::hover()).0;
         let mut tools = rect;
-        tools.min.x = rect.right() - if minimal { 267. } else { 359. };
+        tools.min.x = rect.right() - if minimal { 267. } else { 323. };
         let mut strip = rect;
         strip.max.x = tools.left() - 8.;
-        let mut list = w::area(ui, "sessions", strip);
+        let mut list_rect = strip;
+        list_rect.max.x -= 35.;
+        let mut list = w::area(ui, "sessions", list_rect);
+        let mut plus = strip.left();
         egui::ScrollArea::horizontal()
             .id_salt("tabstrip")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -599,37 +602,111 @@ impl Tabs {
                     for t in &self.tabs {
                         let active = t.id == self.active;
                         let title = t.title();
-                        let r = w::action(
-                            ui,
-                            p,
-                            Icon::Terminal,
-                            &title,
-                            if active { Tone::Active } else { Tone::Quiet },
+                        let label_width = ui
+                            .painter()
+                            .layout_no_wrap(title.clone(), strong(13.), p.text)
+                            .size()
+                            .x;
+                        // Reserve the close target even for inactive tabs. A
+                        // selection change must not slide another tab under the pointer.
+                        let size = vec2((label_width + 69.).clamp(118., 213.), 32.);
+                        let tab = ui.allocate_exact_size(size, Sense::hover()).0;
+                        plus = tab.right() + 4.;
+                        let end = tab.right() - 29.;
+                        let body = Rect::from_min_max(tab.min, pos2(end, tab.bottom()));
+                        let x = Rect::from_center_size(
+                            pos2(tab.right() - 15., tab.center().y),
+                            vec2(24., 24.),
                         );
-                        if reveal && active {
-                            r.scroll_to_me(Some(Align::Center));
+                        let target = ui.id().with(("tab", t.id));
+                        let select = ui.interact(body, target, Sense::click());
+                        let close_hit = ui.interact(x, target.with("close"), Sense::click());
+                        let hover = select.hovered()
+                            || select.has_focus()
+                            || close_hit.hovered()
+                            || close_hit.has_focus();
+                        let painter = ui.painter();
+                        if active || hover {
+                            painter.rect_filled(tab, 7., if active { p.raised } else { p.surface });
                         }
-                        if r.clicked() {
+                        let color = if active { p.text } else { p.secondary };
+                        let icon = if t.monitor.is_some() {
+                            Icon::Grid
+                        } else {
+                            Icon::Terminal
+                        };
+                        super::icon::draw(
+                            painter,
+                            icon,
+                            pos2(tab.left() + 17., tab.center().y),
+                            16.,
+                            if t.term.exited() {
+                                p.quiet
+                            } else if active {
+                                p.blue
+                            } else {
+                                color
+                            },
+                        );
+                        let text = Rect::from_min_max(pos2(tab.left() + 32., tab.top()), body.max);
+                        w::cell(ui, text, &title, strong(13.), color);
+                        if close_hit.hovered() || close_hit.has_focus() {
+                            painter.rect_filled(x, 5., p.hover);
+                        }
+                        if hover || active {
+                            super::icon::draw(
+                                painter,
+                                Icon::Close,
+                                x.center(),
+                                14.,
+                                if close_hit.hovered() {
+                                    p.text
+                                } else {
+                                    p.secondary
+                                },
+                            );
+                        }
+                        if reveal && active {
+                            ui.scroll_to_rect(tab, Some(Align::Center));
+                        }
+                        if select.clicked() {
                             choose = Some(t.id);
                         }
-                        if r.middle_clicked() {
-                            close = Some(t.id);
-                        }
-                        r.on_hover_text(format!(
-                            "Started in {}\nMiddle-click to close",
-                            label(&t.root)
-                        ));
-                        if active
-                            && w::tool(ui, p, Icon::Close, "Close tab    Ctrl+Shift+W").clicked()
+                        if select.middle_clicked()
+                            || close_hit.middle_clicked()
+                            || close_hit.clicked()
                         {
                             close = Some(t.id);
                         }
-                    }
-                    if minimal && w::tool(ui, p, Icon::Plus, "New tab    Ctrl+Shift+T").clicked() {
-                        new = true;
+                        select.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                active,
+                                &title,
+                            )
+                        });
+                        select.on_hover_text(format!(
+                            "{title}\nStarted in {}\nMiddle-click to close",
+                            label(&t.root)
+                        ));
+                        close_hit.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close tab")
+                        });
+                        close_hit.on_hover_text("Close tab    Ctrl+Shift+W");
                     }
                 });
             });
+        // Keep + by the final tab and in reach when a long strip scrolls.
+        let start = plus.max(strip.left()).min(list_rect.right() + 3.);
+        let mut add = w::area(
+            ui,
+            "new-tab",
+            Rect::from_min_size(pos2(start, strip.top()), vec2(31., 32.)),
+        );
+        if w::tool(&mut add, p, Icon::Plus, "New tab    Ctrl+Shift+T").clicked() {
+            new = true;
+        }
         let mut buttons = w::area(ui, "terminal-tools", tools);
         buttons.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.;
@@ -683,10 +760,6 @@ impl Tabs {
                 {
                     split = Some(stacked);
                 }
-            }
-            if !minimal && w::tool(ui, p, Icon::Plus, "New tab in the current workspace").clicked()
-            {
-                new = true;
             }
         });
         if let Some(id) = choose {
