@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- No services, driver setup, executable custom actions or shell wrappers. -->
+  <Package Name="Pirogue + Hogwatch" Manufacturer="Pirogue" Version="$(PiroVersion)"
+           Language="1033" Codepage="65001" Scope="perUser" InstallerVersion="500"
+           ProductCode="$(ProductCode)" UpgradeCode="28FD0457-C70C-4B02-B4DF-20DA99B1D562">
+    <SummaryInformation Description="Pirogue $(PiroVersion) and Hogwatch $(HogVersion) for this user" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Pirogue is installed." />
+    <Launch Condition="Installed OR VersionNT64" Message="This package requires 64-bit Windows." />
+    <!-- Leave existing portable installations and foreign command registrations alone. -->
+    <Property Id="EXISTINGROOT">
+      <DirectorySearch Id="ExistingRoot" Path="[LocalAppDataFolder]Programs\Pirogue" Depth="0" />
+    </Property>
+    <Property Id="EXISTINGMENU">
+      <DirectorySearch Id="ExistingMenu" Path="[ProgramMenuFolder]Pirogue and Hogwatch" Depth="0" />
+    </Property>
+    <Property Id="EXISTINGPIROGUE">
+      <RegistrySearch Id="FindPirogue" Root="HKCU" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\App Paths\pirogue.exe" />
+    </Property>
+    <Property Id="EXISTINGPIRO">
+      <RegistrySearch Id="FindPiro" Root="HKCU" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\App Paths\piro.exe" />
+    </Property>
+    <Property Id="EXISTINGHOG">
+      <RegistrySearch Id="FindHog" Root="HKCU" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\App Paths\hogwatch.exe" />
+    </Property>
+    <Property Id="EXISTINGHOGTUI">
+      <RegistrySearch Id="FindHogTui" Root="HKCU" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\App Paths\hogwatch-tui.exe" />
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT (EXISTINGROOT OR EXISTINGMENU OR EXISTINGPIROGUE OR EXISTINGPIRO OR EXISTINGHOG OR EXISTINGHOGTUI)"
+            Message="An install folder, Start menu group or application registration is already in use. Review the existing copy before installing." />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Pirogue $(PiroVersion), Piro, Hogwatch $(HogVersion) and Hogwatch TUI" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Icon Id="PirogueIcon.ico" SourceFile="Pirogue.ico" />
+    <Property Id="ARPPRODUCTICON" Value="PirogueIcon.ico" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[InstallDir]" After="CostFinalize" />
+    <SetProperty Id="LaunchHome" Value="[%USERPROFILE]" Before="CostInitialize" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LaunchHome" Name="." />
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="InstallDir" Name="Pirogue">
+          <Directory Id="AppBin" Name="bin">
+            <?ifdef Paired ?>
+              <Directory Id="SensorDir" Name="sensor-helper" />
+            <?endif?>
+          </Directory>
+          <Directory Id="HogDocs" Name="Hogwatch">
+            <Directory Id="AgentDocs" Name="agents" />
+            <Directory Id="ThemeDocs" Name="themes" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuFolder" Name="Pirogue and Hogwatch" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="Programs" Directory="AppBin">
+      <Component Id="Desktop" Guid="7EC5E3D4-1EF9-448B-B0F6-D9461BE319F9">
+        <File Id="PirogueExe" Source="payload\bin\pirogue.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\pirogue.exe"
+                       Type="string" Value="[#PirogueExe]" KeyPath="yes" />
+      </Component>
+      <Component Id="Console" Guid="87E006FC-1048-41D4-BEED-B0DAFEF90BBA">
+        <File Id="PiroExe" Source="payload\bin\piro.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\piro.exe"
+                       Type="string" Value="[#PiroExe]" KeyPath="yes" />
+      </Component>
+      <Component Id="Hogwatch" Guid="C3EB22F6-F45C-46BC-AB8D-C681039D781A">
+        <File Id="HogExe" Source="payload\bin\hogwatch.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\hogwatch.exe"
+                       Type="string" Value="[#HogExe]" KeyPath="yes" />
+      </Component>
+      <Component Id="HogwatchConsole" Guid="EB561A1B-FDDC-4B15-B9FE-96D68F6A92FC">
+        <File Id="HogTuiExe" Source="payload\bin\hogwatch-tui.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\hogwatch-tui.exe"
+                       Type="string" Value="[#HogTuiExe]" KeyPath="yes" />
+      </Component>
+      <Component Id="UserPath" Guid="99FE4704-A41D-4EA5-AA41-7C97FE4B7786">
+        <!-- Windows Installer owns one component of the user's list and removes only that entry. -->
+        <Environment Id="CommandPath" Name="Path" Value="[AppBin]" Action="set" Part="first"
+                     System="no" Permanent="no" Separator=";" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="Bin" Type="string" Value="[AppBin]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveBin" Directory="AppBin" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Support">
+      <Component Id="PirogueDocs" Guid="24B6DAAD-0ED0-441C-99D4-618269E400C5" Directory="InstallDir">
+        <File Source="payload\README.md" />
+        <File Source="payload\SECURITY.md" />
+        <File Source="payload\THIRD-PARTY-NOTICES.txt" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="Version"
+                       Type="string" Value="$(PiroVersion)" KeyPath="yes" />
+        <RemoveFolder Id="RemoveApp" Directory="InstallDir" On="uninstall" />
+      </Component>
+      <Component Id="HogwatchDocs" Guid="8B7DAB50-C037-4878-9BA7-6977B9E24EB1" Directory="HogDocs">
+        <File Source="payload\Hogwatch\README.md" />
+        <File Source="payload\Hogwatch\CHANGELOG.md" />
+        <File Source="payload\Hogwatch\LICENSE" />
+        <File Source="payload\Hogwatch\THIRD-PARTY-NOTICES.txt" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="Hogwatch"
+                       Type="string" Value="$(HogVersion)" KeyPath="yes" />
+        <RemoveFolder Id="RemoveHogDocs" Directory="HogDocs" On="uninstall" />
+      </Component>
+      <Component Id="Instructions" Guid="22498EDE-FAFF-4BA8-9A5A-5F24C9974F5E" Directory="AgentDocs">
+        <File Source="payload\Hogwatch\agents\AGENTS.md" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="AgentDocs" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveAgentDocs" Directory="AgentDocs" On="uninstall" />
+      </Component>
+      <Component Id="Themes" Guid="EA3DB22D-50F2-4EE1-91F7-FC0EE1757C60" Directory="ThemeDocs">
+        <File Source="payload\Hogwatch\themes\README.md" />
+        <File Source="payload\Hogwatch\themes\template.ini" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="ThemeDocs" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveThemeDocs" Directory="ThemeDocs" On="uninstall" />
+      </Component>
+      <?ifdef Paired ?>
+        <Component Id="LocalHelper" Guid="87BC6206-8704-4B0F-B1C5-71E279CE1B72" Directory="SensorDir">
+          <File Id="Helper" Source="payload\bin\sensor-helper\hogwatch-sensors.exe" />
+          <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="LocalHelper" Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="RemoveSensorDir" Directory="SensorDir" On="uninstall" />
+        </Component>
+      <?endif?>
+      <Component Id="MenuLinks" Guid="53DE68DA-CEB9-43CC-9BEC-5B52375B4341" Directory="MenuFolder">
+        <Shortcut Id="PirogueLink" Name="Pirogue" Target="[#PirogueExe]" WorkingDirectory="LaunchHome" />
+        <Shortcut Id="PiroLink" Name="Piro shell" Target="[#PiroExe]" Arguments="shell" WorkingDirectory="LaunchHome" />
+        <Shortcut Id="HogwatchLink" Name="Hogwatch" Target="[#HogExe]" WorkingDirectory="LaunchHome" />
+        <Shortcut Id="MonitorLink" Name="Hogwatch TUI" Target="[#HogTuiExe]" WorkingDirectory="LaunchHome" />
+        <Shortcut Id="RoomLink" Name="Situation Room" Target="[#PirogueExe]" Arguments="--room" WorkingDirectory="LaunchHome" />
+        <Shortcut Id="QueueLink" Name="Agent queue" Target="[#PirogueExe]" Arguments="--agent-view" WorkingDirectory="LaunchHome" />
+        <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="MenuLinks" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveMenu" Directory="MenuFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="Suite" Title="Pirogue and Hogwatch" Level="1">
+      <ComponentGroupRef Id="Programs" />
+      <ComponentGroupRef Id="Support" />
+    </Feature>
+  </Package>
+</Wix>

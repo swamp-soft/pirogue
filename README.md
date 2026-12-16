@@ -3,10 +3,42 @@
 Pirogue is a Rust desktop terminal and file workbench for Windows x64 and Linux x86-64.
 Use `pirogue` for the desktop, `piro shell` for the shell in any terminal, and `piro` for scripts.
 
-This is an early local preview. Keep both programs together in a directory you trust.
-No installer or change to your default shell is required. Start with a test folder.
+This is an early local preview. Choose the combined installer for both apps or
+a portable archive for Pirogue alone. Both keep your default shell.
 
-## First run
+## Install Pirogue and Hogwatch
+
+Use trusted packages and compare the SHA-256 digest before running a setup file.
+The local preview is unsigned. The standard installer includes both desktops and
+both console programs. It does not install drivers or an elevated provider.
+
+**Windows x64.** Run the suite MSI as your normal account. Open Pirogue or Hogwatch
+from Start, or start a fresh terminal. The installation uses one user PATH entry,
+`%LOCALAPPDATA%\Programs\Pirogue\bin`. Existing terminal processes may still have
+the previous PATH. The Start menu also includes Piro shell, Hogwatch TUI,
+Situation Room and Agent queue. Close the suite before upgrading. Use
+**Settings → Apps → Installed apps → Pirogue + Hogwatch** to uninstall.
+
+**Linux x86-64.** Extract the suite tarball. In `pirogue-install`, run
+`sha256sum -c SHA256SUMS` and `./install.py` with Python 3.10 or newer.
+Use your normal account. The installer adds four links in `~/.local/bin`
+and six desktop launchers. If needed, run `export PATH="$HOME/.local/bin:$PATH"`
+in the shell. Run `./install.py --check` to verify the installation or
+`./install.py --uninstall` to remove it. The installed script is also available
+at `${XDG_DATA_HOME:-$HOME/.local/share}/pirogue-suite/current/install.py`.
+Reinstall from a newer package to switch the four programs together.
+
+Neither installer edits shell profiles. Removal leaves personal settings,
+Hogwatch queue data and Pirogue recovery files in place.
+
+```sh
+pirogue                   # Workbench
+piro shell                # Interactive shell in the current terminal
+hogwatch                  # Desktop dashboard
+hogwatch-tui --agents     # Bounded, read-only agent report
+```
+
+## Portable first run
 
 On Windows, extract the ZIP, then double-click `pirogue.exe`. In an existing terminal you
 can also use the following commands from the extracted directory.
@@ -111,7 +143,8 @@ pirogue --apps
 
 ### Hogwatch integration
 
-Hogwatch is optional and ships separately. Extract its trusted native build into
+The suite installer sets this up automatically. For a portable setup, extract
+a trusted Hogwatch build into
 `hogwatch/` beside Pirogue, put `hogwatch-tui` beside Pirogue, or set
 `PIROGUE_HOGWATCH_TUI` to its absolute executable path. Include the `.exe` suffix on
 Windows. Keep any paired Windows helper in the Hogwatch distribution layout.

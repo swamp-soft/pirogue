@@ -18,6 +18,7 @@ test documents to source control.
 - `src/disk/` implements the compact index, duplicate detection, reviewed cleanup
   and platform recovery. `src/apps/` handles application inventory and handoffs.
 - `tools/package.py` and `tools/notices.py` build and check standalone archives.
+  `tools/installer.py` builds an optional suite from both release archives.
   `tools/bench.py` generates a disposable workload and checks the totals.
 
 ## Review requirements
@@ -46,6 +47,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release --bins
 python3 tools/package.py --output target/candidate
+python3 tools/test_installer.py
 ```
 
 Use `py -3` for Python on Windows. Review native output at desktop and narrow
@@ -56,6 +58,15 @@ The terminal launches real programs. Use a disposable working directory and
 isolated configuration. Add `--qa-overlay commands` or `--qa-overlay themes`
 to capture an open palette. Verify actual output, interactions and focus behavior.
 Keep private evidence under `target/`.
+
+For a suite, keep each release's `.sha256` next to its archive. Review both
+archives independently. Run `python3 tools/installer.py PIROGUE_ARCHIVE HOGWATCH_ARCHIVE
+--output target/setup`. On Windows use `py -3` and WiX Toolset 5, optionally
+with `--wix PATH_TO_WIX_EXE`. No builder dependencies are installed on user machines.
+Only use `--local-pair` with trusted local Windows binaries and their matching
+sensor helper. That private MSI must stay out of distribution. Test upgrades,
+uninstall, stale command registrations and PATH preservation in a disposable
+account or an isolated package namespace before installing on a working host.
 
 Opt-in tests require extra resources. Select each explicitly.
 
