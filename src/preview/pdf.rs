@@ -95,6 +95,36 @@ pub fn pdf_worker() -> io::Result<bool> {
     Ok(true)
 }
 
+// Darwin counts the process's existing mappings (including the shared
+// library cache) against RLIMIT_AS and rejects a cap below current usage.
+// Measure this worker before reading any document bytes. Existing stricter
+// limits still win in worker_input.
+#[cfg(target_os = "macos")]
+fn worker_address_limit() -> io::Result<u64> {
+    let mut stats = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let length = size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: this process's PID is valid. PROC_PIDTASKINFO writes one
+    // aligned proc_taskinfo into the supplied buffer. Require an exact
+    // byte count before reading any field.
+    let mapped = unsafe {
+        if libc::proc_pidinfo(
+            std::process::id() as libc::pid_t,
+            libc::PROC_PIDTASKINFO,
+            0,
+            stats.as_mut_ptr().cast(),
+            length,
+        ) != length
+        {
+            return Err(io::Error::other("PDF worker memory baseline unavailable"));
+        }
+        stats.assume_init().pti_virtual_size
+    };
+    mapped
+        .checked_add(BUDGET as u64)
+        .filter(|_| mapped > 0)
+        .ok_or_else(|| invalid("Invalid PDF worker memory baseline"))
+}
+
 #[cfg(unix)]
 fn worker_input() -> io::Result<File> {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -105,6 +135,9 @@ fn worker_input() -> io::Result<File> {
         return Err(invalid("Expected a PDF response pipe"));
     }
     for (resource, max) in [
+        #[cfg(target_os = "macos")]
+        (Resource::As, worker_address_limit()?),
+        #[cfg(not(target_os = "macos"))]
         (Resource::As, BUDGET as u64),
         (Resource::Core, 0),
         (Resource::Cpu, 18),
