@@ -4,7 +4,7 @@ pub mod clipboard;
 mod colors;
 pub mod copy;
 mod recipient;
-pub use colors::Palette;
+pub use colors::{Palette, Retint};
 pub use recipient::session_programs;
 pub mod input;
 

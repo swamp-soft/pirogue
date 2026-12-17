@@ -166,19 +166,26 @@ impl Filter {
                 if let Some(dupes) = dupes {
                     for (idx, group) in dupes.groups.iter().enumerate() {
                         ctl.check()?;
-                        if !group.files.iter().any(|&id| matches(id)) {
+                        // A cleanup can remove copies from this scan after the comparison.
+                        let files: Vec<Id> = group
+                            .files
+                            .iter()
+                            .copied()
+                            .filter(|&id| scan.node(id).kind == Kind::File)
+                            .collect();
+                        if files.len() < 2 || !files.iter().any(|&id| matches(id)) {
                             continue;
                         }
                         rows.matches += 1;
                         rows.total = rows.total.saturating_add(
                             group
                                 .size
-                                .saturating_mul(group.files.len().saturating_sub(1) as u64),
+                                .saturating_mul(files.len().saturating_sub(1) as u64),
                         );
                         let room = MAX_SHOWN.saturating_sub(rows.dupe_rows.len());
                         rows.dupe_rows
-                            .extend(group.files.iter().take(room).map(|&id| (idx, id)));
-                        rows.omitted += group.files.len().saturating_sub(room);
+                            .extend(files.iter().take(room).map(|&id| (idx, id)));
+                        rows.omitted += files.len().saturating_sub(room);
                     }
                 }
                 return Ok(rows);

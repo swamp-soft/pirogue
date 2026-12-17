@@ -10,7 +10,7 @@ use eframe::egui::{
     Color32, FontFamily, FontId, Galley, Mesh, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2,
     vec2,
 };
-use pirogue::terminal::{Display, Palette, Size};
+use pirogue::terminal::{Display, Palette, Retint, Size};
 use std::{collections::HashMap, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
 
@@ -39,6 +39,7 @@ pub(super) struct Renderer {
     // scale or monitor changes, including while a tab was hidden.
     marker: Option<Arc<Galley>>,
     theme: Option<Theme>,
+    retinted: bool,
     columns: usize,
     literal: bool,
     glyphs: HashMap<(char, bool), Arc<Galley>>,
@@ -52,6 +53,19 @@ pub(super) struct Grid<'a> {
     pub points: f32,
     pub p: Paint,
     pub palette: &'a Palette,
+    /// Set when the user chose theme colours for every app.
+    pub retint: Option<&'a Retint>,
+}
+
+impl Grid<'_> {
+    fn resolve(
+        &self,
+        colors: &alacritty_terminal::term::color::Colors,
+        c: alacritty_terminal::vte::ansi::Color,
+        flags: Flags,
+    ) -> Color32 {
+        color(self.palette.resolve_with(colors, c, flags, self.retint))
+    }
 }
 
 impl Renderer {
@@ -65,6 +79,7 @@ impl Renderer {
             .as_ref()
             .is_none_or(|a| !Arc::ptr_eq(a, &marker))
             || self.theme != Some(g.p.name)
+            || self.retinted != g.retint.is_some()
             || self.columns != cols
             || self.literal != super::script::literal(d.mode)
             || self.glyphs.len() > 4096
@@ -72,6 +87,7 @@ impl Renderer {
             self.glyphs.clear();
             self.rows.clear();
             self.theme = Some(g.p.name);
+            self.retinted = g.retint.is_some();
             self.columns = cols;
             self.literal = super::script::literal(d.mode);
             self.marker = Some(marker.clone());
@@ -150,9 +166,9 @@ impl Renderer {
         let mut n = 0;
         for (c, (source, cell, _)) in visual.iter().enumerate() {
             let mut fill = if cell.flags.contains(Flags::INVERSE) {
-                color(g.palette.resolve(&d.colors, cell.fg, cell.flags))
+                g.resolve(&d.colors, cell.fg, cell.flags)
             } else {
-                color(g.palette.resolve(&d.colors, cell.bg, Flags::empty()))
+                g.resolve(&d.colors, cell.bg, Flags::empty())
             };
             if d.selected(r, source) {
                 fill = mix(g.p.base, g.p.accent, 0.36);
@@ -186,9 +202,9 @@ impl Renderer {
             let fg = if d.selected(r, source) {
                 g.p.text
             } else if flags.contains(Flags::INVERSE) {
-                color(g.palette.resolve(&d.colors, cell.bg, Flags::empty()))
+                g.resolve(&d.colors, cell.bg, Flags::empty())
             } else {
-                color(g.palette.resolve(&d.colors, cell.fg, flags))
+                g.resolve(&d.colors, cell.fg, flags)
             };
             let span = if flags.contains(Flags::WIDE_CHAR) {
                 2.
@@ -424,6 +440,7 @@ mod tests {
                     points,
                     p,
                     palette: &palette,
+                    retint: None,
                 };
                 let mut renderer = Renderer::default();
                 for bold in [false, true] {

@@ -24,7 +24,7 @@ use eframe::egui::{
 use interaction::{Pointer, Surface};
 use pirogue::{
     files::clean,
-    terminal::{Profile, Size, Terminal, input},
+    terminal::{Palette, Profile, Retint, Size, Terminal, input},
 };
 use render::{Grid, Renderer};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ struct Tab {
     term: Terminal,
     live: lanes::Live,
     renderer: Renderer,
+    /// Theme colours for app-chosen colours, rebuilt when the theme changes.
+    retint: Option<(Palette, Retint)>,
     pointer: Pointer,
     clipboard: paste::Flow,
     error: Option<String>,
@@ -56,6 +58,7 @@ impl Tab {
             format!("{}  {}", self.id, self.name)
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -64,6 +67,7 @@ impl Tab {
         active: bool,
         enabled: bool,
         split: bool,
+        themed: bool,
     ) {
         let focused =
             active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
@@ -122,6 +126,11 @@ impl Tab {
         );
         self.term.refresh();
         let painter = ui.painter().with_clip_rect(rect);
+        if !themed {
+            self.retint = None;
+        } else if self.retint.as_ref().is_none_or(|(old, _)| *old != palette) {
+            self.retint = Some((palette, Retint::new(&palette)));
+        }
         let grid = Grid {
             painter: &painter,
             cell,
@@ -129,6 +138,7 @@ impl Tab {
             points,
             p,
             palette: &palette,
+            retint: self.retint.as_ref().map(|(_, r)| r),
         };
         self.renderer.show(&grid, &mut self.term.display, focused);
         if focused && let Some((r, c, _)) = self.term.display.cursor {
@@ -256,6 +266,10 @@ pub struct Tabs {
     pair: Option<Pair>,
     profile: Profile,
     points: f32,
+    /// Show colours that apps choose themselves in the theme's colours.
+    pub(super) themed: bool,
+    /// Where a new split divides the window, as a fraction.
+    split_at: f32,
     editor: Option<color::Editor>,
     closing: Option<close::Review>,
     approved_frame: Option<u64>,
@@ -297,6 +311,8 @@ impl Tabs {
             pair: None,
             profile,
             points: 16.,
+            themed: false,
+            split_at: 0.5,
             editor: None,
             closing: None,
             approved_frame: None,
@@ -304,6 +320,20 @@ impl Tabs {
             initialized: false,
             reveal: false,
         }
+    }
+    pub(in crate::ui) fn remember(&self, saved: &mut crate::ui::saved::Saved) {
+        saved.set("terminal.points", self.points);
+        saved.set("terminal.split", (self.split_at * 1000.).round() / 1000.);
+        saved.set_flag("terminal.colors", self.themed);
+    }
+    pub(in crate::ui) fn restore(&mut self, saved: &crate::ui::saved::Saved) {
+        if let Some(points) = saved.number("terminal.points") {
+            self.points = points.round().clamp(10., 32.);
+        }
+        if let Some(split) = saved.number("terminal.split") {
+            self.split_at = split.clamp(0.25, 0.75);
+        }
+        self.themed = saved.flag("terminal.colors").unwrap_or(false);
     }
     pub fn reparent(&mut self, id: egui::ViewportId) {
         *self.surface.lock().unwrap() = id;
@@ -540,6 +570,7 @@ impl Tabs {
                     term,
                     live: lanes::Live::default(),
                     renderer: Renderer::default(),
+                    retint: None,
                     pointer: Pointer::default(),
                     clipboard: paste::Flow::default(),
                     error: None,
@@ -595,7 +626,7 @@ impl Tabs {
         if left != self.active {
             self.pair = Some(Pair {
                 ids: [left, self.active],
-                fraction: 0.5,
+                fraction: self.split_at,
                 stacked,
             });
         }
@@ -896,6 +927,7 @@ impl Tabs {
         let rect = ui.available_rect_before_wrap();
         let panes = if let Some(pair) = &mut self.pair {
             let positions = pair.panes(ui, p, rect);
+            self.split_at = pair.fraction;
             vec![(pair.ids[0], positions[0]), (pair.ids[1], positions[1])]
         } else {
             vec![(self.active, rect)]
@@ -932,6 +964,7 @@ impl Tabs {
                     self.active == id,
                     enabled,
                     self.pair.is_some(),
+                    self.themed,
                 );
                 if self.active == id {
                     self.grid = tab.term.size();

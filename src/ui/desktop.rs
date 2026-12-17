@@ -16,6 +16,8 @@ const ROOT: Id = Id::ROOT;
 
 pub struct Desktop {
     state: Arc<Mutex<Windows>>,
+    /// Save the front window's preferences on exit.
+    persist: bool,
 }
 
 struct Window {
@@ -66,6 +68,7 @@ impl Desktop {
         inbox: Option<crate::launch::Inbox>,
     ) -> Self {
         let theme = options.theme;
+        let persist = options.persist;
         let root = Window {
             id: ROOT,
             number: 1,
@@ -86,6 +89,7 @@ impl Desktop {
                 drag: None,
                 inbox,
             })),
+            persist,
         }
     }
 }
@@ -107,7 +111,15 @@ impl eframe::App for Desktop {
         }
     }
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
-        for window in &mut self.state.lock().unwrap().live {
+        let mut state = self.state.lock().unwrap();
+        if self.persist
+            && let Some(front) = state.live.iter().max_by_key(|w| w.front)
+            && let Ok(store) = super::saved::Store::local()
+        {
+            // A failed save only loses preferences.
+            let _ = store.save(&front.app.remember());
+        }
+        for window in &mut state.live {
             window.app.on_exit(gl);
         }
     }

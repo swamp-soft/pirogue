@@ -146,6 +146,10 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
             qa_close: false,
             size: [560., 420.],
             native_frame: false,
+            position: None,
+            maximized: false,
+            saved: None,
+            persist: false,
         },
     );
     app.terminals = h.tabs;

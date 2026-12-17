@@ -85,6 +85,43 @@ impl Browser {
             Ok((path, meta.is_dir()))
         }));
     }
+    pub(in crate::ui) fn remember(&self, saved: &mut crate::ui::saved::Saved) {
+        if !self.root.as_os_str().is_empty() {
+            saved.set_path("files", &self.root);
+        }
+        saved.set(
+            "files.sort",
+            match self.filter.sort {
+                Sort::Name => "name",
+                Sort::Modified => "modified",
+                Sort::Size => "size",
+            },
+        );
+        saved.set_flag("files.reverse", self.filter.reverse);
+        saved.set_flag("files.hidden", self.filter.hidden);
+        if self.split > 0. {
+            saved.set("files.split", self.split.round());
+        }
+    }
+    /// Sort, Hidden and the preview split. The folder is the workbench's call.
+    pub(in crate::ui) fn restore(&mut self, saved: &crate::ui::saved::Saved) {
+        if let Some(sort) = saved.get("files.sort") {
+            self.filter.sort = match sort {
+                "modified" => Sort::Modified,
+                "size" => Sort::Size,
+                _ => Sort::Name,
+            };
+        }
+        if let Some(reverse) = saved.flag("files.reverse") {
+            self.filter.reverse = reverse;
+        }
+        if let Some(hidden) = saved.flag("files.hidden") {
+            self.filter.hidden = hidden;
+        }
+        if let Some(split) = saved.number("files.split") {
+            self.split = split.clamp(266., 2000.);
+        }
+    }
     pub fn ready(&self) -> bool {
         self.viewer.as_ref().is_none_or(Viewer::ready)
             && self.listing.is_none()

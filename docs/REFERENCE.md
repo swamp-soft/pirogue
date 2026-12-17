@@ -153,6 +153,26 @@ Otherwise, hold Shift to select with Pirogue. Pastes, clipboard writes and reads
 shows the first 200 lines.
 Pirogue starts with Bayou. For seven shared presets, OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 
+Themes recolor the 16 standard terminal colors. Programs such as Claude Code
+also pick exact 24-bit colors of their own. To show those in the theme too,
+open **Ctrl+Shift+P** and choose **Terminal / Use theme colours in every app**.
+Grays then follow the theme's range from background to text, and other colors
+take the hue of the closest theme color. It is off by default, and some
+programs' highlights may lose contrast with it on.
+
+### What Pirogue remembers
+
+A new window reopens with the theme, size, position, maximized state and page
+it had when Pirogue last closed. It also restores the Files folder, sort and
+**Hidden** setting, the preview width, the Storage sort and view, the terminal
+text size and where a new split divides the window. A remembered position is
+used only while it is on a connected monitor. Storage reopens on its list of
+volumes rather than scanning again. `--theme`, `--size`, `--cwd`, `--open` and
+any page or command option take precedence. Preferences live in
+`desktop\state-v1.txt` in the Pirogue state folder (`%LOCALAPPDATA%\Pirogue` on
+Windows, `~/.local/state/pirogue` on Linux and macOS). Delete the file to start
+fresh. `--qa-shot` runs never read or write it.
+
 ### Pasting a screenshot
 
 Copy a snip with **Win+Shift+S** on Windows or use the screenshot tool on
@@ -277,7 +297,10 @@ Duplicate detection groups sizes, samples content and hashes candidates with BLA
 before comparing bytes. A match never schedules removal. The desktop review lists
 every file and its destination; **Move files** confirms a move to the Recycle Bin,
 Trash or Pirogue Recovery, which can be undone there. Permanent removal from
-Pirogue Recovery still asks for the displayed code.
+Pirogue Recovery still asks for the displayed code. After a move, Storage keeps
+the folder, view and filter and removes the moved files from the totals.
+Sizes are approximate until you choose **Rescan**, which reads the folder again
+and returns to the same folder and view.
 
 **Apps.** Search by display name, package, version or publisher. Use `--sort` with
 `name`, `publisher`, `size`, `disk`, `gap`, `first`, `updated` or `used`. Use
