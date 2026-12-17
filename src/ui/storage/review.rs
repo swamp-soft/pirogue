@@ -28,6 +28,8 @@ pub(in crate::ui) struct Review {
     check: Option<Job<Plan>>,
     apply: Option<Job<Outcome>>,
     plan: Option<Plan>,
+    /// The code typed to purge from Pirogue Recovery. Reversible moves need none.
+    #[cfg(windows)]
     answer: String,
     done: Option<Outcome>,
     verb: &'static str,
@@ -452,6 +454,7 @@ fn file_row(ui: &mut Ui, p: Paint, path: &str, size: u64, time: i64) {
     ui.separator();
 }
 
+#[cfg(windows)]
 fn confirmed(
     ui: &mut Ui,
     p: Paint,

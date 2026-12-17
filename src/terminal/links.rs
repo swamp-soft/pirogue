@@ -438,10 +438,12 @@ mod tests {
             r"~/\\server\share\x.md",
             "~///server/share/x.md",
             "~//etc/x.md",
-            r"~\C:\x.md",
         ] {
             assert_eq!(expand(text), None, "{text}");
         }
+        // A drive only exists on Windows. Elsewhere `C:\x.md` is an ordinary file name.
+        #[cfg(windows)]
+        assert_eq!(expand(r"~\C:\x.md"), None);
         assert_eq!(
             expand("./docs/plan.md"),
             Some(PathBuf::from("docs/plan.md"))
