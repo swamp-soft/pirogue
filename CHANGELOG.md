@@ -8,7 +8,7 @@
 - **Lanes reopen reliably.** A lane closed while another tab was starting could still look open, or refuse to reopen, for a moment. On macOS and Linux, lane and window locks are now process-owned record locks, which a starting child process never holds. Quit every older Pirogue and `piro` after updating, because the two lock kinds don't see each other on Linux.
 - **Storage review.** **Move files** is a single confirmation for the Recycle Bin, Trash and Pirogue Recovery, which can all be undone. Permanent removal from Recovery still asks for the displayed code.
 - **Terminal copy.** Copying dismisses the selection, so the next **Ctrl+C** interrupts the program instead of copying again.
-- **Files.** A right-click highlights the row its menu acts on. The highlight stays on the same entry through a sort, a filter or **Hidden**. **Enter** straight after typing a filter opens the first match instead of a row from the unfiltered list. A junction or a link to a folder opens its target.
+- **Files.** A right-click highlights the row its menu acts on. The highlight stays on the same entry through a sort, a filter or **Hidden**. **Enter** straight after typing a filter opens the highlighted match instead of a row from the unfiltered list. A junction or a link to a folder opens its target.
 - **Search.** The desktop page starts with **Match case** off. `piro search` is unchanged.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 

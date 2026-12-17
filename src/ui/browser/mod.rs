@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod enter_tests;
 mod gpu;
 mod listing;
 mod motion;
@@ -44,7 +46,7 @@ pub struct Browser {
     last_row: Option<usize>,
     /// The highlighted entry's name while a sort or filter runs, so the highlight follows it.
     keep: Option<std::ffi::OsString>,
-    /// Enter arrived before a typed filter was applied; open the first match once it is.
+    /// Enter arrived before a typed filter was applied; open the highlighted match once it is.
     open_when_sorted: bool,
     scroll: bool,
     places: Vec<PathBuf>,
@@ -230,7 +232,12 @@ impl Browser {
                             .and_then(find)
                     });
                 }
-                Err(e) => self.error = Some(clean(&e.to_string())),
+                Err(e) => {
+                    // Rows still belong to the last applied filter. Never open one of them.
+                    self.open_when_sorted = false;
+                    self.keep = None;
+                    self.error = Some(clean(&e.to_string()));
+                }
             }
         }
         if self.listing.is_some()
@@ -538,6 +545,15 @@ impl Browser {
         if self.rows.is_empty() {
             if self.sorting.is_none() && self.delayed.is_none() {
                 self.open_when_sorted = false;
+            } else if keyboard
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(Key::Enter))
+            {
+                // The last filter matched nothing and a new one is still being applied.
+                if self.delayed.is_some() {
+                    self.filter();
+                }
+                self.open_when_sorted = true;
             }
             w::empty(
                 ui,
@@ -739,10 +755,14 @@ impl Browser {
                 Kind::Link => {
                     match std::fs::canonicalize(&path) {
                         Ok(target) if target.is_dir() => self.visit(target),
-                        _ => self.error = Some(
+                        Ok(_) => self.error = Some(
                             "Links to files are excluded from preview. Open the target instead."
                                 .into(),
                         ),
+                        Err(e) => {
+                            self.error =
+                                Some(clean(&format!("This link's target can't be opened: {e}")))
+                        }
                     }
                 }
                 Kind::Other => {
