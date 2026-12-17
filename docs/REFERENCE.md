@@ -151,7 +151,7 @@ tab. On Windows, the console host passes clipboard writes through but not reads,
 programs there can copy but can't ask to read. The status bar reports each write and read.
 Otherwise, hold Shift to select with Pirogue. Pastes, clipboard writes and reads are limited to 64 MiB each. The paste review
 shows the first 200 lines.
-Pirogue starts with Bayou. For seven shared presets, OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
+Pirogue starts with bayou. The list goes bayou, airceo, then the seven presets shared with Hogwatch. The logo and window icon take airceo's colors only in that theme. For OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 
 ### Pasting a screenshot
 

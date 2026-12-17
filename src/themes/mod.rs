@@ -26,7 +26,7 @@ fn bayou() -> Theme {
     let c = |n: u32| Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
     Theme {
         id: "bayou".into(),
-        name: "Bayou".into(),
+        name: "bayou".into(),
         description: "Cypress greens, pale cane and cool water".into(),
         bg: c(0x0b1516),
         panel: c(0x101f20),
@@ -54,8 +54,59 @@ fn bayou() -> Theme {
     }
 }
 
+/// Graphite with the neon blue and violet of a backlit keyboard, made for Annie. Pirogue
+/// takes its main accent from `gpu`, so blue sits there and teal in `cpu`.
+fn airceo() -> Theme {
+    let c = |n: u32| Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
+    Theme {
+        id: AIRCEO.into(),
+        name: "airceo".into(),
+        description: "Graphite with neon blue and violet keys and a little orange".into(),
+        bg: c(0x131316),
+        panel: c(0x1a1a1f),
+        card: c(0x222228),
+        card_hi: c(0x2c2c35),
+        track: c(0x383845),
+        row_alt: c(0x1c1c22),
+        row_hover: c(0x2b2d3e),
+        row_sel: c(0x2d3158),
+        border: c(0x45485f),
+        text: c(0xf1f3fb),
+        text2: c(0xccd1e4),
+        text3: c(0xa3aac4),
+        gpu: c(0x3db9ff),
+        cpu: c(0x54e1d6),
+        ram: c(0xae9dff),
+        vram: c(0xda96ff),
+        crit: c(0xff7a93),
+        warn: c(0xffb25e),
+        info: c(0x86bcff),
+        owner_agent: c(0xffae63),
+        owner_game: c(0x72e5c8),
+        owner_app: c(0x7db8ff),
+        owner_bg: c(0xb9a9f2),
+        owner_sys: c(0xa9b0c8),
+        claude: c(0xffa07a),
+        agy: c(0x93b5ff),
+        codex: c(0xe9ecf8),
+        vibe: c(0xffb866),
+        gemini: c(0xbba0ff),
+        cursor: c(0xc6cadb),
+        local_ai: c(0x66e6d2),
+        other_ai: c(0xf4a0dc),
+        ..Theme::midnight()
+    }
+}
+
+/// The theme whose logo and window icon use airceo's colors. Every other theme shows the
+/// default logo.
+pub const AIRCEO: &str = "airceo";
+
+/// Pirogue's own theme first, so bayou stays the default, then airceo, then the seven
+/// shared with Hogwatch in their shared order. Hogwatch lists hog, airceo and the same seven.
 fn builtins() -> Vec<Theme> {
-    std::iter::once(bayou())
+    [bayou(), airceo()]
+        .into_iter()
         .chain(suite::shared_themes())
         .collect()
 }
@@ -72,7 +123,7 @@ pub fn command(args: &[OsString]) -> io::Result<String> {
             let mut out = String::new();
             for t in catalog().all() {
                 let tag = if t.oled_shift {
-                    " [OLED shift]"
+                    " [oled shift]"
                 } else if t.light {
                     " [light]"
                 } else {
@@ -107,6 +158,32 @@ pub fn command(args: &[OsString]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtins_are_lowercase_in_one_order_and_bayou_stays_the_default() {
+        let ids: Vec<_> = builtins().into_iter().map(|t| t.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "bayou",
+                "airceo",
+                "midnight",
+                "oled",
+                "nord",
+                "gruvbox",
+                "tokyo-night",
+                "catppuccin",
+                "daylight"
+            ]
+        );
+        for t in builtins() {
+            assert_eq!(t.name, t.name.to_lowercase(), "{}", t.id);
+        }
+        let registry = ThemeRegistry::from_sources(builtins(), &[]);
+        assert_eq!(registry.resolve("").id, "bayou");
+        assert_eq!(registry.resolve("AIRCEO").name, "airceo");
+    }
+
     #[test]
     fn all_shared_templates_round_trip_and_keep_their_orbit() {
         for theme in builtins() {

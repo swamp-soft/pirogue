@@ -170,20 +170,27 @@ impl Theme {
 impl Paint {
     pub fn palette(self) -> Palette {
         let cyan = mix(self.blue, self.accent, 0.5);
+        // airceo puts blue in the accent. Keep terminal green distinct, so
+        // passes, additions and prompts still read as green beside blue.
+        let (green, blue) = if self.name.id() == pirogue::themes::AIRCEO {
+            (Color::from_rgb(0x6c, 0xe6, 0xa6), self.accent)
+        } else {
+            (self.accent, self.blue)
+        };
         let mut ansi = [
             Color::BLACK,
             self.rose,
-            self.accent,
+            green,
             self.amber,
-            self.blue,
+            blue,
             self.purple,
             cyan,
             self.secondary,
             self.quiet,
             self.rose,
-            self.accent,
+            green,
             self.amber,
-            self.blue,
+            blue,
             self.purple,
             cyan,
             self.text,
