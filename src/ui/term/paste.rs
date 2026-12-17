@@ -5,9 +5,13 @@ use crate::ui::style::sans;
 use pirogue::{
     files::clean,
     job::Job,
-    terminal::clipboard::{Mode, Paste, Request, Screenshot},
+    terminal::{
+        clipboard::{Mode, Paste, Request, Screenshot},
+        copy,
+    },
 };
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -23,6 +27,8 @@ pub(super) struct Flow {
     card: Option<Card>,
     open: bool,
     notice: Option<(Instant, String)>,
+    /// When the program last received mouse button events, newest last.
+    gestures: VecDeque<Instant>,
 }
 
 struct Card {
@@ -40,6 +46,14 @@ impl Flow {
         if self.job.take().is_some() {
             self.notice = Some((Instant::now(), "Paste canceled by new input".into()));
         }
+    }
+
+    /// The program received a mouse button event, so it may answer with a clipboard write.
+    pub(super) fn gesture(&mut self) {
+        if self.gestures.len() == 4 {
+            self.gestures.pop_front();
+        }
+        self.gestures.push_back(Instant::now());
     }
 
     pub(super) fn status(&self) -> Option<&str> {
@@ -166,6 +180,33 @@ impl Tabs {
 }
 
 impl Tab {
+    /// Accept the program's clipboard write only right after a mouse gesture it received in
+    /// this tab. That's how a terminal app copies its own selection.
+    pub(super) fn program_copy(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.term.take_copy() else {
+            return;
+        };
+        let follows = request.follows(self.clipboard.gestures.make_contiguous());
+        let notice = match request.text {
+            Ok(text) if text.is_empty() => return,
+            Ok(text) if follows => {
+                let n = text.chars().count();
+                ctx.copy_text(text);
+                format!("The program copied {n} characters")
+            }
+            Ok(_) => {
+                "Blocked a clipboard write that didn't follow a click. Shift+drag selects text"
+                    .into()
+            }
+            Err(bytes) => format!(
+                "Blocked a {} KiB clipboard write. The limit is {} KiB",
+                bytes.div_ceil(1024),
+                copy::LIMIT / 1024
+            ),
+        };
+        self.clipboard.notice = Some((Instant::now(), notice));
+    }
+
     pub(super) fn request(&mut self, ctx: &egui::Context, mode: Mode) {
         self.begin(ctx, Request::new(mode));
     }

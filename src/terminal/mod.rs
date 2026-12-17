@@ -2,6 +2,7 @@
 //! egui. A one-slot notification channel coalesces bursts from all tabs.
 pub mod clipboard;
 mod colors;
+pub mod copy;
 mod recipient;
 pub use colors::Palette;
 pub use recipient::session_programs;
@@ -17,8 +18,8 @@ use alacritty_terminal::{
     selection::{Selection, SelectionRange, SelectionType},
     sync::FairMutex,
     term::{
-        Config, Osc52, TermDamage, TermMode, cell::Cell, color::Colors, point_to_viewport,
-        viewport_to_point,
+        ClipboardType, Config, Osc52, TermDamage, TermMode, cell::Cell, color::Colors,
+        point_to_viewport, viewport_to_point,
     },
     tty,
     vte::ansi::CursorShape,
@@ -145,11 +146,29 @@ struct Shared {
     bell: AtomicBool,
     info: Mutex<Info>,
     tx: OnceLock<EventLoopSender>,
+    copy: Mutex<Option<copy::Request>>,
 }
 #[derive(Clone)]
 struct Listener(Arc<Shared>);
 
 impl Listener {
+    fn new(wake: Sender<()>, size: Size, palette: Palette) -> Self {
+        Self(Arc::new(Shared {
+            wake: Mutex::new(wake),
+            dirty: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
+            outcome: OnceLock::new(),
+            output: AtomicU64::new(0),
+            bell: AtomicBool::new(false),
+            info: Mutex::new(Info {
+                size,
+                palette,
+                burst: (Instant::now(), 0),
+            }),
+            tx: OnceLock::new(),
+            copy: Mutex::new(None),
+        }))
+    }
     fn wake(&self) {
         if !self.0.dirty.swap(true, Ordering::AcqRel) {
             self.signal();
@@ -166,8 +185,15 @@ impl Listener {
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
-            // OSC 52 is also disabled in Config. No child-supplied title,
-            // clipboard command, link or notification crosses into app chrome.
+            // No child-supplied title, link or notification crosses into app chrome.
+            // A clipboard write waits here for the UI, which accepts it only right after a
+            // mouse gesture the program received. Clipboard reads are disabled in Config.
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => {
+                if let Ok(mut slot) = self.0.copy.lock() {
+                    *slot = Some(copy::Request::new(text));
+                }
+                self.signal();
+            }
             Event::Wakeup => {
                 self.0.output.fetch_add(1, Ordering::Relaxed);
                 self.wake();
@@ -346,26 +372,8 @@ impl Terminal {
                 }
             }
         }
-        let proxy = Listener(Arc::new(Shared {
-            wake: Mutex::new(wake),
-            dirty: AtomicBool::new(false),
-            exited: AtomicBool::new(false),
-            outcome: OnceLock::new(),
-            output: AtomicU64::new(0),
-            bell: AtomicBool::new(false),
-            info: Mutex::new(Info {
-                size,
-                palette,
-                burst: (Instant::now(), 0),
-            }),
-            tx: OnceLock::new(),
-        }));
-        let config = Config {
-            scrolling_history: 6_000,
-            osc52: Osc52::Disabled,
-            ..Config::default()
-        };
-        let state = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
+        let proxy = Listener::new(wake, size, palette);
+        let state = Arc::new(FairMutex::new(Term::new(config(), &size, proxy.clone())));
         let pty = tty::new(&options, size.window(), 0)?;
         #[cfg(windows)]
         let child_pid = pty.child_watcher().pid().map(|pid| pid.get());
@@ -435,6 +443,10 @@ impl Terminal {
     }
     pub fn bell(&self) -> bool {
         self.proxy.0.bell.swap(false, Ordering::AcqRel)
+    }
+    /// The latest clipboard write the program requested, once.
+    pub fn take_copy(&self) -> Option<copy::Request> {
+        self.proxy.0.copy.lock().ok()?.take()
     }
     pub fn input(&self, data: Vec<u8>) {
         if !data.is_empty() && data.len() <= 1_048_600 && !self.exited() {
@@ -536,8 +548,82 @@ impl Terminal {
     }
 }
 
+/// Programs may ask to write the clipboard (OSC 52) but never to read it.
+fn config() -> Config {
+    Config {
+        scrolling_history: 6_000,
+        osc52: Osc52::OnlyCopy,
+        ..Config::default()
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::vte::ansi::{Processor, Rgb};
+
+    fn listener() -> (Listener, crossbeam_channel::Receiver<()>) {
+        let (wake, woken) = crossbeam_channel::bounded(1);
+        let palette = Palette([Rgb::default(); alacritty_terminal::term::color::COUNT]);
+        (
+            Listener::new(wake, Size::new(80, 24, 8, 16), palette),
+            woken,
+        )
+    }
+
+    /// Everything the terminal state machine reports for `bytes` written by a program.
+    fn events(bytes: &[u8]) -> Vec<String> {
+        #[derive(Clone, Default)]
+        struct Recorder(Arc<Mutex<Vec<String>>>);
+        impl EventListener for Recorder {
+            fn send_event(&self, event: Event) {
+                self.0.lock().unwrap().push(format!("{event:?}"));
+            }
+        }
+        let recorder = Recorder::default();
+        let mut term = Term::new(config(), &Size::new(80, 24, 8, 16), recorder.clone());
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes);
+        recorder.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn programs_can_ask_to_write_the_clipboard_but_never_read_it() {
+        let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07");
+        assert!(
+            seen.contains(&"ClipboardStore(Clipboard, hi)".to_string()),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|e| e.starts_with("ClipboardLoad")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn the_latest_clipboard_write_waits_for_the_ui_once() {
+        let (proxy, woken) = listener();
+        proxy.send_event(Event::ClipboardStore(
+            ClipboardType::Clipboard,
+            "one".into(),
+        ));
+        proxy.send_event(Event::ClipboardStore(
+            ClipboardType::Clipboard,
+            "two".into(),
+        ));
+        // X11's primary selection isn't the clipboard and never reaches it.
+        proxy.send_event(Event::ClipboardStore(
+            ClipboardType::Selection,
+            "three".into(),
+        ));
+        assert!(woken.try_recv().is_ok());
+        let request = proxy.0.copy.lock().unwrap().take().unwrap();
+        assert_eq!(request.text.as_deref(), Ok("two"));
+        assert!(proxy.0.copy.lock().unwrap().is_none());
     }
 }

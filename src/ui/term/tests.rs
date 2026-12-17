@@ -17,15 +17,19 @@ pub(super) struct Harness<'a> {
 
 impl<'a> Harness<'a> {
     pub(super) fn new(root: &'a Path) -> Self {
-        pirogue::initialize_process().unwrap();
         let exe = PathBuf::from(std::env::var_os("PIROGUE_TEST_CLI").unwrap());
+        Self::program(root, &exe, vec!["shell".into()])
+    }
+
+    pub(super) fn program(root: &'a Path, exe: &Path, args: Vec<String>) -> Self {
+        pirogue::initialize_process().unwrap();
         let ctx = Context::default();
         style::fonts(&ctx);
         Theme::BAYOU.apply(&ctx);
         let mut tabs = Tabs::new(&ctx, Profile::Piro);
         let term = Terminal::start(
-            &exe,
-            vec!["shell".into()],
+            exe,
+            args,
             root,
             tabs.grid,
             Theme::BAYOU.paint().palette(),
@@ -74,6 +78,66 @@ impl<'a> Harness<'a> {
                 "Waiting for {label}"
             );
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A program's clipboard write (OSC 52) reaches the clipboard only after a click the program
+/// received. The program here waits for the click's report before it writes.
+#[cfg(unix)]
+#[test]
+fn program_copies_need_a_click_the_program_received() {
+    for click in [true, false] {
+        let script = format!(
+            "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; {}printf '\\033]52;c;aGk=\\007'; sleep 30",
+            if click {
+                "dd bs=1 count=1 >/dev/null 2>&1; "
+            } else {
+                ""
+            }
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = Harness::program(dir.path(), Path::new("/bin/sh"), vec!["-c".into(), script]);
+        h.wait("mouse capture", |t| {
+            t.display.mode.contains(TermMode::MOUSE_REPORT_CLICK)
+        });
+        let mut copied = Vec::new();
+        let mut keep = |out: FullOutput| {
+            copied.extend(
+                out.platform_output
+                    .commands
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        OutputCommand::CopyText(s) => Some(s),
+                        _ => None,
+                    }),
+            )
+        };
+        if click {
+            let at = pos2(500., 300.);
+            keep(h.send(Event::PointerMoved(at)));
+            keep(h.send(button(at, true)));
+            keep(h.send(button(at, false)));
+        }
+        let start = Instant::now();
+        let status = loop {
+            keep(h.frame(vec![], vec![]));
+            let status = h.tabs.status(true);
+            if status.contains("copied") || status.contains("Blocked") {
+                break status;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no clipboard write seen"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if click {
+            assert_eq!(copied, ["hi"], "{status}");
+            assert_eq!(status, "The program copied 2 characters");
+        } else {
+            assert!(copied.is_empty(), "{copied:?}");
+            assert!(status.starts_with("Blocked a clipboard write"), "{status}");
         }
     }
 }

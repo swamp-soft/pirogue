@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Copying from terminal apps.** Apps that select text themselves, such as Claude Code's full-screen view, now copy it when you finish a drag, also over SSH. Pirogue accepts a program's clipboard write only within three seconds of a click or drag that program received, and the status bar reports each write. Programs still can't read the clipboard.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview

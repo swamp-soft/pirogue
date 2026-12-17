@@ -209,6 +209,7 @@ impl Tab {
                         if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
                             self.term.input(data);
                             self.pointer.reports[button as usize] = true;
+                            self.clipboard.gesture();
                         } else if button == 0 {
                             self.pointer.selecting = true;
                             self.select_cell(
@@ -230,6 +231,7 @@ impl Tab {
                         mods.shift = false;
                         if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
                             self.term.input(data);
+                            self.clipboard.gesture();
                         }
                     } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
                         let ty = if s.response.triple_clicked() {

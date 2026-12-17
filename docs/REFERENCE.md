@@ -141,6 +141,11 @@ alive after a forced termination or protect sessions in other applications.
 The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback per tab.
 Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
 workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
+
+An app that captures the mouse can select text itself. Claude Code's full-screen view
+copies its selection when you finish a drag, also over SSH. Pirogue accepts that clipboard
+write only within three seconds of a click or drag the app received, and the status bar
+shows each write it accepts or blocks. Otherwise, hold Shift to select with Pirogue.
 Pirogue starts with Bayou. For seven shared presets, OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 
 ### Pasting a screenshot

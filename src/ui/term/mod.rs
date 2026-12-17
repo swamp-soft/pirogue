@@ -69,6 +69,7 @@ impl Tab {
             active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
         self.focus(focused);
         self.poll_paste(ui.ctx(), focused);
+        self.program_copy(ui.ctx());
         self.clipboard.show(ui, p);
         let mut rect = ui.available_rect_before_wrap();
         if let Some(error) = self.error.clone() {
