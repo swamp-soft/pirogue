@@ -147,8 +147,9 @@ copies its selection when you finish a drag, also over SSH, and `/copy` works th
 Pirogue accepts a program's clipboard write only within three seconds of input the program
 received: a click or drag it captured, or a key press while it fills the screen. A program
 that asks to read the clipboard waits for you to choose **Allow once** or **Deny** in its
-tab. The status bar reports each write and read. Otherwise, hold Shift to select with
-Pirogue. Pastes, clipboard writes and reads are limited to 64 MiB each. The paste review
+tab. On Windows, the console host passes clipboard writes through but not reads, so
+programs there can copy but can't ask to read. The status bar reports each write and read.
+Otherwise, hold Shift to select with Pirogue. Pastes, clipboard writes and reads are limited to 64 MiB each. The paste review
 shows the first 200 lines.
 Pirogue starts with Bayou. For seven shared presets, OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 

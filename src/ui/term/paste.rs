@@ -62,7 +62,8 @@ impl Review {
 
     pub(super) fn new(paste: input::Checked) -> Self {
         let text = paste.text();
-        let lines = text.bytes().filter(|b| *b == b'\n').count() + 1;
+        // A final newline ends the last line rather than starting an empty one.
+        let lines = text.split_inclusive('\n').count();
         let mut preview = String::new();
         let mut shown = 0;
         for line in text.split_inclusive('\n') {
@@ -480,5 +481,19 @@ mod tests {
             assert!(ctl.stopped());
             assert!(Job::poll(&mut flow.job).is_none());
         }
+    }
+
+    #[test]
+    fn the_review_counts_lines_and_bounds_its_preview() {
+        let review = |text: &str| Review::new(input::prepare_paste(text).unwrap());
+        for text in ["one\ntwo\n", "one\ntwo"] {
+            let r = review(text);
+            assert_eq!((r.lines, r.shown), (2, 2), "{text:?}");
+            assert!(!r.summary("tab").contains("Showing"), "{text:?}");
+        }
+        let long = "x\n".repeat(Review::LINES + 1);
+        let r = review(&long);
+        assert_eq!((r.lines, r.shown), (Review::LINES + 1, Review::LINES));
+        assert!(r.summary("tab").ends_with("Showing 200 of 201 lines."));
     }
 }
