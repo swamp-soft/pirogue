@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Copying from terminal apps.** Apps that select text themselves, such as Claude Code's full-screen view, now copy it when you finish a drag or use `/copy`, also over SSH. Pirogue accepts a program's clipboard write only within three seconds of input that program received: a click or drag it captured, or a key press while it fills the screen.
+- **Clipboard reads.** A program that asks to read the clipboard waits for **Allow once** or **Deny** in its tab. The status bar reports every clipboard write and read.
+- **Larger pastes.** Pastes, clipboard writes and reads are limited to 64 MiB, up from 1 MiB for pastes. Paste text is checked in one pass, and the review shows a preview of the first 200 lines, so a large paste no longer slows the window.
 - **Lanes reopen reliably.** A lane closed while another tab was starting could still look open, or refuse to reopen, for a moment. On macOS and Linux, lane and window locks are now process-owned record locks, which a starting child process never holds. Quit every older Pirogue and `piro` after updating, because the two lock kinds don't see each other on Linux.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 

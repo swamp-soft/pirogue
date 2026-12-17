@@ -32,16 +32,24 @@ impl Tab {
             return;
         }
         match input::prepare_paste(text) {
-            Ok((text, true)) => self.review = Some(text),
-            Ok((text, false)) => self.send_paste(&text),
+            Ok(paste) if paste.needs_review() => {
+                self.review = Some(super::paste::Review::new(paste))
+            }
+            Ok(paste) => self.send_paste(paste),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
-    pub(super) fn send_paste(&mut self, text: &str) {
-        match input::paste_bytes(text, self.term.display.mode) {
-            Ok(data) => self.term.type_bytes(data),
-            Err(e) => self.error = Some(e.to_string()),
+    pub(super) fn send_paste(&mut self, paste: input::Checked) {
+        self.term
+            .type_bytes(paste.into_bytes(self.term.display.mode));
+    }
+    /// Type bytes the program receives as key input. A full-screen app, such as Claude Code,
+    /// may answer a key press with a clipboard write. A shell prompt never can.
+    fn type_keys(&mut self, bytes: Vec<u8>) {
+        if self.term.display.mode.contains(TermMode::ALT_SCREEN) {
+            self.clipboard.program_input();
         }
+        self.term.type_bytes(bytes);
     }
     pub(super) fn copy(&self, ctx: &egui::Context) -> bool {
         if let Some(s) = self.term.copy() {
@@ -115,7 +123,7 @@ impl Tab {
                     }
                     _ => {
                         if let Some(k) = input::key(*key, m, mode) {
-                            self.term.type_bytes(k)
+                            self.type_keys(k)
                         }
                     }
                 }
@@ -126,11 +134,11 @@ impl Tab {
                     text.push(27);
                 }
                 text.extend_from_slice(s.as_bytes());
-                self.term.type_bytes(text);
+                self.type_keys(text);
             }
             Event::Ime(ImeEvent::Commit(s)) => {
                 self.ime.clear();
-                self.term.type_bytes(s.as_bytes().to_vec());
+                self.type_keys(s.as_bytes().to_vec());
             }
             Event::Ime(ImeEvent::Preedit(s)) => self.ime.clone_from(s),
             Event::Ime(ImeEvent::Disabled) => self.ime.clear(),
@@ -209,6 +217,7 @@ impl Tab {
                         if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
                             self.term.input(data);
                             self.pointer.reports[button as usize] = true;
+                            self.clipboard.program_input();
                         } else if button == 0 {
                             self.pointer.selecting = true;
                             self.select_cell(
@@ -230,6 +239,7 @@ impl Tab {
                         mods.shift = false;
                         if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
                             self.term.input(data);
+                            self.clipboard.program_input();
                         }
                     } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
                         let ty = if s.response.triple_clicked() {

@@ -3,11 +3,15 @@ use super::{
 };
 use crate::ui::style::sans;
 use pirogue::{
-    files::clean,
+    files::{self, clean},
     job::Job,
-    terminal::clipboard::{Mode, Paste, Request, Screenshot},
+    terminal::{
+        clipboard::{self, Mode, Paste, Request, Screenshot},
+        copy,
+    },
 };
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -23,6 +27,82 @@ pub(super) struct Flow {
     card: Option<Card>,
     open: bool,
     notice: Option<(Instant, String)>,
+    /// When the program last received input that can ask for a copy, newest last.
+    inputs: VecDeque<Instant>,
+    /// A clipboard read waiting for the user's answer.
+    read: Option<copy::Read>,
+    /// An allowed read, while its clipboard text is read off the UI thread.
+    answering: Option<(copy::Read, Job<String>)>,
+    /// Where an allowed read gets its text. Tests substitute their own so they never read the
+    /// system clipboard.
+    pub(super) source: Source,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Source(pub(super) fn(&pirogue::job::Control) -> std::io::Result<String>);
+
+impl Default for Source {
+    fn default() -> Self {
+        Self(clipboard::read_text)
+    }
+}
+
+/// A paste waiting for review. Its preview is built once and bounded, so a large paste can't
+/// slow every frame.
+pub(super) struct Review {
+    pub(super) paste: input::Checked,
+    pub(super) preview: String,
+    pub(super) lines: usize,
+    pub(super) shown: usize,
+}
+
+impl Review {
+    const LINES: usize = 200;
+    const BYTES: usize = 32 << 10;
+
+    pub(super) fn new(paste: input::Checked) -> Self {
+        let text = paste.text();
+        // A final newline ends the last line rather than starting an empty one.
+        let lines = text.split_inclusive('\n').count();
+        let mut preview = String::new();
+        let mut shown = 0;
+        for line in text.split_inclusive('\n') {
+            let (body, newline) = match line.strip_suffix('\n') {
+                Some(body) => (body, true),
+                None => (line, false),
+            };
+            let room = Self::BYTES.saturating_sub(preview.len());
+            if shown == Self::LINES || room == 0 {
+                break;
+            }
+            shown += 1;
+            if body.len() > room {
+                let cut = body.floor_char_boundary(room);
+                preview.push_str(&body[..cut].replace('\t', "→   "));
+                preview.push('…');
+                break;
+            }
+            preview.push_str(&body.replace('\t', "→   "));
+            if newline {
+                preview.push_str("↵\n");
+            }
+        }
+        Self {
+            paste,
+            preview,
+            lines,
+            shown,
+        }
+    }
+
+    pub(super) fn summary(&self, target: &str) -> String {
+        let size = files::bytes(self.paste.text().len() as u64);
+        let mut text = format!("{size} into {target}. Newlines can run commands immediately.");
+        if self.shown < self.lines {
+            text.push_str(&format!(" Showing {} of {} lines.", self.shown, self.lines));
+        }
+        text
+    }
 }
 
 struct Card {
@@ -40,6 +120,19 @@ impl Flow {
         if self.job.take().is_some() {
             self.notice = Some((Instant::now(), "Paste canceled by new input".into()));
         }
+    }
+
+    /// The program received input it may answer with a clipboard write: a mouse button event
+    /// it captured, or a key press while it fills the screen.
+    pub(super) fn program_input(&mut self) {
+        if self.inputs.len() == 4 {
+            self.inputs.pop_front();
+        }
+        self.inputs.push_back(Instant::now());
+    }
+
+    fn say(&mut self, notice: impl Into<String>) {
+        self.notice = Some((Instant::now(), notice.into()));
     }
 
     pub(super) fn status(&self) -> Option<&str> {
@@ -166,6 +259,121 @@ impl Tabs {
 }
 
 impl Tab {
+    /// Clipboard requests from the program. A write counts only right after input the program
+    /// received in this tab. A read waits for the user to allow or deny it.
+    pub(super) fn program_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some(write) = self.term.take_write() {
+            self.program_write(ctx, write);
+        }
+        if let Some(read) = self.term.take_read() {
+            if self.monitor.is_some() {
+                self.term.answer(&read, "");
+                self.clipboard
+                    .say("Blocked a clipboard read in a Hogwatch tab");
+            } else {
+                // A newer request replaces an older one, answered or not.
+                self.clipboard.answering = None;
+                self.clipboard.read = Some(read);
+            }
+        }
+        if self
+            .clipboard
+            .read
+            .as_ref()
+            .is_some_and(copy::Read::expired)
+        {
+            self.clipboard.read = None;
+            self.clipboard
+                .say("A clipboard read went unanswered and expired");
+        }
+        if let Some((_, job)) = &mut self.clipboard.answering {
+            let Some(result) = job.try_result() else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                return;
+            };
+            let Some((read, _)) = self.clipboard.answering.take() else {
+                return;
+            };
+            match result {
+                Ok(text) => {
+                    self.term.answer(&read, &text);
+                    let n = text.chars().count();
+                    self.clipboard.say(format!(
+                        "Sent {n} characters from the clipboard to the program"
+                    ));
+                }
+                Err(e) => {
+                    self.term.answer(&read, "");
+                    self.clipboard.say(clean(&e.to_string()));
+                }
+            }
+        }
+    }
+
+    fn program_write(&mut self, ctx: &egui::Context, write: copy::Write) {
+        let follows = write.follows(self.clipboard.inputs.make_contiguous());
+        let notice = match write.text {
+            Ok(text) if text.is_empty() => return,
+            Ok(text) if follows => {
+                let n = text.chars().count();
+                ctx.copy_text(text);
+                format!("The program copied {n} characters")
+            }
+            Ok(_) => {
+                "Blocked a clipboard write that didn't follow your input. Shift+drag selects text"
+                    .into()
+            }
+            Err(bytes) => format!(
+                "Blocked a {} clipboard write. The limit is {}",
+                files::bytes(bytes as u64),
+                files::bytes(input::TEXT_LIMIT as u64)
+            ),
+        };
+        self.clipboard.say(notice);
+    }
+
+    /// Ask before a program reads the clipboard: it can hold passwords and tokens.
+    pub(super) fn read_prompt(&mut self, ui: &mut Ui, p: Paint) {
+        if self.clipboard.read.is_none() {
+            return;
+        }
+        let (mut allow, mut deny) = (false, false);
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                p.amber,
+                "The program in this tab asks to read your clipboard.",
+            );
+            allow = w::action(ui, p, Icon::Paste, "Allow once", w::Tone::Primary).clicked();
+            deny = w::action(ui, p, Icon::Close, "Deny", w::Tone::Normal).clicked();
+        });
+        if allow {
+            self.allow_read(ui.ctx());
+        } else if deny {
+            self.deny_read();
+        }
+    }
+
+    pub(super) fn allow_read(&mut self, ctx: &egui::Context) {
+        if let Some(read) = self.clipboard.read.take() {
+            let job = Job::start("clipboard read", self.clipboard.source.0);
+            self.clipboard.answering = Some((read, job));
+            ctx.request_repaint();
+        }
+    }
+
+    /// An empty answer tells the program no, so it doesn't wait for a reply.
+    pub(super) fn deny_read(&mut self) {
+        if let Some(read) = self.clipboard.read.take() {
+            self.term.answer(&read, "");
+            self.clipboard.say("Denied the program's clipboard read");
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn read_pending(&self) -> bool {
+        self.clipboard.read.is_some()
+    }
+
     pub(super) fn request(&mut self, ctx: &egui::Context, mode: Mode) {
         self.begin(ctx, Request::new(mode));
     }
@@ -273,5 +481,19 @@ mod tests {
             assert!(ctl.stopped());
             assert!(Job::poll(&mut flow.job).is_none());
         }
+    }
+
+    #[test]
+    fn the_review_counts_lines_and_bounds_its_preview() {
+        let review = |text: &str| Review::new(input::prepare_paste(text).unwrap());
+        for text in ["one\ntwo\n", "one\ntwo"] {
+            let r = review(text);
+            assert_eq!((r.lines, r.shown), (2, 2), "{text:?}");
+            assert!(!r.summary("tab").contains("Showing"), "{text:?}");
+        }
+        let long = "x\n".repeat(Review::LINES + 1);
+        let r = review(&long);
+        assert_eq!((r.lines, r.shown), (Review::LINES + 1, Review::LINES));
+        assert!(r.summary("tab").ends_with("Showing 200 of 201 lines."));
     }
 }
