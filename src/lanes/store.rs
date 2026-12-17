@@ -2,10 +2,9 @@
 //! lane. The lock lifetime defines ownership. A saved PID or title never does.
 use super::{Entry, LIMIT, Lane, Phase, Pulse, Signal, Status, now_ms};
 use crate::files::{invalid, read_limited, regular};
-use crate::state::{lock, private};
+use crate::state::{Locked, lock, private};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
     io::{self, Write},
     path::PathBuf,
     thread,
@@ -133,13 +132,13 @@ impl Store {
         tmp.as_file().sync_all()?;
         tmp.persist(self.path()).map_err(|e| e.error)?;
         #[cfg(unix)]
-        File::open(&self.0)?.sync_all()?;
+        std::fs::File::open(&self.0)?.sync_all()?;
         Ok(value)
     }
     fn guard_path(&self, id: &str) -> PathBuf {
         self.0.join(format!("lane-{id}.lock"))
     }
-    fn acquire(&self, id: &str) -> io::Result<File> {
+    fn acquire(&self, id: &str) -> io::Result<Locked> {
         lock(&self.guard_path(id))?
             .ok_or_else(|| invalid("This lane is open. Focus its existing tab first."))
     }
@@ -274,7 +273,7 @@ pub struct Lease {
     store: Store,
     key: String,
     run: String,
-    _guard: File,
+    _guard: Locked,
 }
 
 impl Lease {
