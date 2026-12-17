@@ -7,6 +7,18 @@ use eframe::egui::{Key, Modifiers};
 use std::io;
 use std::path::Path;
 
+/// Shift+Enter asks the foreground program for a line break instead of a
+/// submit. Unix programs read a bare line feed as Ctrl+J. A Windows
+/// pseudoconsole would turn that byte into Ctrl+Enter, which console programs
+/// leave unbound. Send the key itself there as a win32-input-mode press and
+/// release (virtual key 13, scan code 28, shift state 16) carrying a line
+/// feed: programs reading key records get Shift+Enter and programs reading
+/// bytes get the line feed. Line-based programs that know neither ignore it.
+#[cfg(windows)]
+const LINE_BREAK: &[u8] = b"\x1b[13;28;10;1;16;1_\x1b[13;28;10;0;16;1_";
+#[cfg(not(windows))]
+const LINE_BREAK: &[u8] = b"\n";
+
 pub fn key(k: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
     let simple = |n: u8| Some(if m.alt { vec![27, n] } else { vec![n] });
@@ -31,6 +43,7 @@ pub fn key(k: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     let app = mode.contains(TermMode::APP_CURSOR);
     match k {
         Key::Escape => simple(27),
+        Key::Enter if m.shift && !(m.ctrl || m.alt || m.mac_cmd) => Some(LINE_BREAK.to_vec()),
         Key::Enter => simple(13),
         Key::Backspace => simple(if m.ctrl { 8 } else { 127 }),
         Key::Tab if m.shift => Some(b"\x1b[Z".to_vec()),
@@ -249,6 +262,22 @@ mod tests {
             Some(vec![3])
         );
         assert!(key(Key::C, NONE, TermMode::empty()).is_none());
+    }
+    #[test]
+    fn shift_enter_breaks_the_line_and_other_enter_chords_keep_their_bytes() {
+        let enter = |m| key(Key::Enter, m, TermMode::empty()).unwrap();
+        assert_eq!(enter(NONE), b"\r");
+        assert_eq!(enter(Modifiers::ALT), b"\x1b\r");
+        assert_eq!(enter(Modifiers::CTRL), b"\r");
+        assert_eq!(enter(Modifiers::CTRL | Modifiers::SHIFT), b"\r");
+        assert_eq!(enter(Modifiers::ALT | Modifiers::SHIFT), b"\x1b\r");
+        let shifted = enter(Modifiers::SHIFT);
+        // A carriage return here would submit a half-written prompt.
+        assert!(!shifted.contains(&b'\r'));
+        #[cfg(windows)]
+        assert_eq!(shifted, b"\x1b[13;28;10;1;16;1_\x1b[13;28;10;0;16;1_");
+        #[cfg(not(windows))]
+        assert_eq!(shifted, b"\n");
     }
     #[test]
     fn sgr_coordinates_drag_release_and_override() {

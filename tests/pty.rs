@@ -239,3 +239,41 @@ fn shell_displays_failure_and_excludes_private_history_in_a_real_terminal() {
     term.type_bytes(b"exit\r".to_vec());
     wait(&mut term, Terminal::exited, "shell exit");
 }
+
+/// A pseudoconsole delivers Shift+Enter as a key record. The single-line
+/// prompt must neither run the command early nor lose the text around it.
+#[cfg(windows)]
+#[test]
+fn shift_enter_does_not_submit_a_windows_prompt() {
+    use eframe::egui::{Key, Modifiers};
+    pirogue::initialize_process().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let p = Palette::new([0; 16], 0xffffff, 0, 0xffffff);
+    let mut term = Terminal::start(
+        Path::new(env!("CARGO_BIN_EXE_piro")),
+        vec!["shell".into()],
+        dir.path(),
+        Size::new(100, 24, 8, 18),
+        p,
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |s| s.display.text().contains("history") && s.display.text().contains('>'),
+        "initial prompt",
+    );
+    let line_break =
+        pirogue::terminal::input::key(Key::Enter, Modifiers::SHIFT, term.display.mode).unwrap();
+    term.type_bytes(b"echo first".to_vec());
+    term.type_bytes(line_break);
+    term.type_bytes(b"''second\r".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().lines().any(|l| l.trim() == "firstsecond"),
+        "one joined command",
+    );
+    term.type_bytes(b"exit\r".to_vec());
+    wait(&mut term, Terminal::exited, "shell exit");
+}

@@ -16,6 +16,8 @@
 - **Search.** The desktop page starts with **Match case** off. `piro search` is unchanged.
 - **Files selection.** A click selects and a double-click, **Enter** or a folder's chevron opens. **Ctrl+click**, **Shift+click**, **Shift+arrows** and **Ctrl+A** select several entries, and **Home**, **End**, **Page Up** and **Page Down** move. The selection follows the same entries through a sort, a filter or **Hidden**.
 - **Delete in Files.** **Delete** or **Move to Recycle Bin…** (**Cmd+Delete** or **Move to Trash…** on a Mac) sends the selected files to Storage's review, which rechecks each file and moves nothing until confirmed. Only highlighted files are reviewed. Folders, links and special files are listed as skipped. The window stays open until a move ends.
+- **Shift+Enter.** The terminal sends a line break, so Claude Code, Codex and, on Windows, PowerShell start a new line without submitting.
+- **Folder shortcuts.** The Piro prompt remembers folders you enter. `cd hog` jumps to the best match when no folder has that name. A path written out, such as `./api` or `/srv/api`, is always literal, and a command that starts with a space is not remembered. It also reads an existing zoxide list. Set `PIROGUE_REMEMBER_FOLDERS=0` to turn it off.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview

@@ -65,6 +65,18 @@ this session. A leading space keeps a command out of Piro's history. Other
 programs and terminal scrollback can still retain the input.
 `cd -` returns to the previous folder. Ctrl+D or `exit` closes the shell.
 
+The prompt remembers the folders you enter with `cd`. When the words after
+`cd` do not name a folder, Piro goes to the remembered folder whose path
+contains them in order. Try `cd hog` or `cd work api`. The last word must
+end in the folder's own name. Frequent and recent visits rank first. A
+real folder always wins, and a path written out, such as `./api`, `../api`,
+`~/api` or `/srv/api`, is always taken literally. `piro shell -c` never uses
+the list, and a command that starts with a space is not remembered. The list
+is a private text file, `shell/folders-v1.tsv`, under `%LOCALAPPDATA%\Pirogue`
+on Windows or `~/.local/state/pirogue` elsewhere. Delete it to forget, or set
+`PIROGUE_REMEMBER_FOLDERS=0` to turn the feature off. If zoxide is installed,
+Piro also reads its folder list and never changes it.
+
 The shell passes arguments directly to programs. It supports quotes, `|` pipelines and
 `&&` for success-dependent steps. Backslashes are literal. Double a quote inside a
 quoted argument to insert it. For example, `echo 'it''s ready' | cat -` prints one line.
@@ -140,6 +152,7 @@ and links to files are ignored.
 | Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
 | Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |
+| Shift+Enter | Start a new line in programs with multiline input, such as Claude Code, Codex and PowerShell on Windows |
 | Shift+drag | Select text while a terminal application captures the mouse |
 | Ctrl+click a path (Cmd+click on a Mac) | Open the file or folder in Files, at its line when the text ends in `:LINE` |
 | Shift+Page Up / Page Down | Scroll one page |
@@ -231,6 +244,13 @@ Selection and copying use the original terminal text. Chinese and Japanese
 coverage depends on system fonts. On minimal Ubuntu desktops, the
 `fonts-noto-cjk` package provides the Noto Sans CJK face Pirogue looks for
 at startup.
+
+Shift+Enter sends a line break instead of Enter. On Windows the program
+receives a Shift+Enter key carrying a line feed. On Linux and macOS it
+receives a line feed, the same as Ctrl+J. Claude Code and Codex start a new
+line, and so does PowerShell on Windows. The Piro prompt and Command Prompt take one line and
+ignore the key on Windows. Bash, Zsh and the Piro prompt on Linux and macOS
+run the line, as Enter does.
 
 ```text
 pirogue --split vertical --cwd .
