@@ -94,6 +94,14 @@ maximize or restore. The page icons stay in the same positions when a narrow
 window shows the selected page in the title. Use `pirogue --native-frame`
 to let the system supply the title bar and borders instead.
 
+On macOS, Finder and the Dock start apps with a minimal PATH. When opened that
+way, Pirogue runs your login shell (`$SHELL`, or `/bin/zsh`) once as
+`-l -i -c`, reads its PATH and uses it for every tab. Entries only the launch
+PATH had follow it, and relative entries are dropped. If the shell fails or
+takes more than four seconds, Pirogue keeps the launch PATH. Starting
+`pirogue` from a terminal keeps that terminal's PATH. Set
+`PIROGUE_LOGIN_PATH=0` in the launch environment to turn the import off.
+
 Use **+** beside the tabs to open a shell. Click **×** on a tab or middle-click
 the tab to request closing it. The upper-right **×** and Alt+F4 request
 closing the whole window. Pirogue lists live sessions on any page before

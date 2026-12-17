@@ -8,6 +8,7 @@ pub mod disk;
 pub mod files;
 pub mod job;
 pub mod lanes;
+pub mod login_path;
 pub mod preview;
 pub mod search;
 pub mod shell;

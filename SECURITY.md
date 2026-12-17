@@ -12,6 +12,10 @@ cannot verify who produced the download.
   of its user. Inspect commands before running them. Use argument arrays when
   invoking `piro` programmatically. Never interpolate search hits, filenames,
   package names or agent tasks into a script.
+- On macOS, opening the desktop from Finder or the Dock runs your login shell
+  once, interactively, to read PATH. Its startup files run with your
+  privileges. Pirogue discards their other output and stops the shell after
+  four seconds. Set `PIROGUE_LOGIN_PATH=0` to skip it.
 - The default shell keeps history in process memory for the current session.
   A leading space skips Piro's history. Terminal scrollback, process arguments
   and a program's own history or logs can still contain that command.

@@ -48,7 +48,7 @@ The PATH change lasts for this shell. Launch **Pirogue** from Finder to try the 
 1. Run `pirogue --cwd . --title "Project"` in a trusted project folder. At the prompt, check `pwd`.
 2. Press **⌘T** for another tab, then **⌘N** for a second window. Drag a tab onto the other tab strip and check `pwd` again.
 3. Open **Lanes**, save a Piro lane, then launch it from its review. Try `piro lane status --json` inside the lane.
-4. For the system shell, run `pirogue --profile system`. This uses interactive Zsh. Programs installed by your login shell may need an explicit PATH when launching the desktop from Finder.
+4. For the system shell, run `pirogue --profile system`. This uses interactive Zsh. When you open the desktop from Finder or the Dock, Pirogue reads PATH from your login shell once, so tabs find the programs your shell profile adds.
 
 ## Windows
 
