@@ -51,12 +51,17 @@ fn read_shortcut() {
 fn wait(term: &mut Terminal, needle: &str) {
     let start = Instant::now();
     loop {
+        // Read the exit before the screen. Alacritty parses a child's last output before it
+        // marks the terminal exited, so a child that had exited by now has all of its output on
+        // the screen we read next. Reading the exit afterwards fails when the child prints and
+        // exits between the two reads, as the children here do.
+        let exited = term.exited();
         term.refresh();
         if term.display.text().contains(needle) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(8) && !term.exited(),
+            start.elapsed() < Duration::from_secs(8) && !exited,
             "missing {needle}"
         );
         std::thread::sleep(Duration::from_millis(20));
