@@ -18,7 +18,6 @@ use pirogue::{
     state,
 };
 use std::{
-    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     thread,
@@ -55,7 +54,7 @@ impl Incoming {
 }
 
 struct Lease {
-    _file: File,
+    _file: state::Locked,
     ticket: PathBuf,
 }
 
@@ -347,7 +346,9 @@ fn local_launch_authenticates_both_peers_and_waits_for_the_ui() {
     let temp = tempfile::tempdir().unwrap();
     let ticket = temp.path().join("test.endpoint");
     let host = bind(Lease {
-        _file: File::create_new(temp.path().join("test.lock")).unwrap(),
+        _file: state::lock(&temp.path().join("test.lock"))
+            .unwrap()
+            .unwrap(),
         ticket: ticket.clone(),
     })
     .unwrap();
