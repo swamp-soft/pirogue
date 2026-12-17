@@ -94,11 +94,7 @@ fn parse() -> io::Result<Options> {
     // Finder can start a bundle in /. Keep terminal invocations and explicit
     // working directories exact, including a shell deliberately opened at /.
     #[cfg(target_os = "macos")]
-    let cwd = if cwd == std::path::Path::new("/")
-        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::env::var_os("PIROGUE_TAB").is_none()
-        && std::env::current_exe().is_ok_and(|p| p.ends_with("Pirogue.app/Contents/MacOS/pirogue"))
-    {
+    let cwd = if cwd == std::path::Path::new("/") && pirogue::login_path::finder_launch() {
         home().unwrap_or(cwd)
     } else {
         cwd
@@ -367,6 +363,16 @@ fn start(worker: bool) -> io::Result<()> {
                 false,
             );
         }
+    }
+    // Before parsing (`-e` resolves through PATH) and before routing or the event loop start any
+    // thread: a Finder launch adopts the login shell's PATH for every tab.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = pirogue::login_path::finder_login_path() {
+        // SAFETY: nothing before this point in main or start() starts a thread, and launch
+        // routing, eframe and every worker start after it. finder_login_path joined its only
+        // reader thread before returning a PATH, so no other thread can read or write the
+        // environment during this call.
+        unsafe { std::env::set_var("PATH", path) };
     }
     let options = parse()?;
     let host = match launch::route(&options)? {

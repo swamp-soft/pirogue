@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
+
 ## 0.2.0 · Private preview
 
 - **Tabs and windows.** Launching `pirogue` opens a tab in the current workbench. Drag a live tab across windows, tear it off, or use **Move tab**. Use `--new-window` to open another target.
