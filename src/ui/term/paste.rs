@@ -368,7 +368,7 @@ impl Tab {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn read_pending(&self) -> bool {
         self.clipboard.read.is_some()
     }
