@@ -11,6 +11,8 @@
 - **Terminal copy.** Copying dismisses the selection, so the next **Ctrl+C** interrupts the program instead of copying again.
 - **Files.** A right-click highlights the row its menu acts on. The highlight stays on the same entry through a sort, a filter or **Hidden**. **Enter** straight after typing a filter opens the highlighted match instead of a row from the unfiltered list. A junction or a link to a folder opens its target.
 - **Search.** The desktop page starts with **Match case** off. `piro search` is unchanged.
+- **Files selection.** A click selects and a double-click, **Enter** or a folder's chevron opens. **Ctrl+click**, **Shift+click**, **Shift+arrows** and **Ctrl+A** select several entries, and **Home**, **End**, **Page Up** and **Page Down** move. The selection follows the same entries through a sort, a filter or **Hidden**.
+- **Delete in Files.** **Delete** or **Move to Recycle Bin…** (**Cmd+Delete** or **Move to Trash…** on a Mac) sends the selected files to Storage's review, which rechecks each file and moves nothing until confirmed. Only highlighted files are reviewed. Folders, links and special files are listed as skipped. The window stays open until a move ends.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview

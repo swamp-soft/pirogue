@@ -16,15 +16,15 @@ use pirogue::disk::cleanup::{
 use pirogue::{
     disk::{
         Id, Scan,
-        cleanup::{Outcome, Plan},
+        cleanup::{Outcome, Plan, plan_files},
     },
     files::{bytes, clean, counted, date, label},
     job::Job,
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Default)]
-pub(super) struct Review {
+pub(in crate::ui) struct Review {
     check: Option<Job<Plan>>,
     apply: Option<Job<Outcome>>,
     plan: Option<Plan>,
@@ -55,6 +55,24 @@ impl Review {
                 ..Default::default()
             };
         }
+    }
+    /// Review files picked in a folder listing. `skipped` explains entries that were picked but
+    /// cannot be moved this way, such as folders, so the review lists them instead of dropping them.
+    pub fn start_files(&mut self, paths: Vec<PathBuf>, skipped: Vec<String>) {
+        if !self.active() {
+            *self = Self {
+                check: Some(Job::start("verify-selection", move |ctl| {
+                    let mut plan = plan_files(&paths, ctl)?;
+                    plan.rejected.extend(skipped);
+                    Ok(plan)
+                })),
+                ..Default::default()
+            };
+        }
+    }
+    #[cfg(test)]
+    pub fn planned(&self) -> Option<&Plan> {
+        self.plan.as_ref()
     }
     pub fn busy(&self) -> bool {
         self.apply.is_some()

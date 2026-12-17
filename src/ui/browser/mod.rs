@@ -4,27 +4,41 @@ mod gpu;
 mod listing;
 mod motion;
 mod reading;
+mod select;
+#[cfg(test)]
+mod tests;
 mod viewer;
 
 use super::{
     Intent,
     icon::{self, Icon},
+    storage::review::Review,
     style::{Paint, sans},
     widgets::{self as w, Tone},
 };
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use listing::{Filter, Folder, Kind, Sort};
 use pirogue::{
+    disk::cleanup::MAX_FILES,
     files::{bytes, clean, counted, date, invalid, is_link, label, roots},
     job::Job,
     preview::Mode,
 };
+use select::Selection;
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 use viewer::Viewer;
+
+/// Where Files sends moved files on this platform.
+const BIN: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 #[derive(Default)]
 pub struct Browser {
@@ -48,6 +62,10 @@ pub struct Browser {
     keep: Option<std::ffi::OsString>,
     /// Enter arrived before a typed filter was applied; open the highlighted match once it is.
     open_when_sorted: bool,
+    /// The picked entries. `last_row` is the focus row that arrows and Enter act on.
+    selection: Selection,
+    /// Moving picked files goes through the same identity-checked review as Storage.
+    review: Review,
     scroll: bool,
     places: Vec<PathBuf>,
     dropped: Option<Job<(PathBuf, bool)>>,
@@ -84,6 +102,10 @@ impl Browser {
             }
             Ok((path, meta.is_dir()))
         }));
+    }
+    /// A move is running. The window must stay open until it ends.
+    pub fn busy(&self) -> bool {
+        self.review.busy()
     }
     pub fn ready(&self) -> bool {
         self.viewer.as_ref().is_none_or(Viewer::ready)
@@ -150,6 +172,7 @@ impl Browser {
         self.last_row = None;
         self.keep = None;
         self.open_when_sorted = false;
+        self.selection.clear();
         self.scroll = true;
         self.delayed = None;
         let dir = self.root.clone();
@@ -158,6 +181,17 @@ impl Browser {
         }));
         if self.places.is_empty() {
             self.places = roots();
+        }
+    }
+    /// Read the folder again and keep the filter, sort and selection. Used after files move.
+    fn reload(&mut self) {
+        let dir = self.root.clone();
+        self.listing = Some(Job::start("folder entries", move |ctl| {
+            Folder::read(&dir, ctl)
+        }));
+        if self.viewer.as_ref().is_some_and(|v| !v.path.exists()) {
+            self.viewer = None;
+            self.wide = false;
         }
     }
     fn history(&mut self, back: bool) {
@@ -190,6 +224,9 @@ impl Browser {
         }
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
+        if self.review.poll(ctx) {
+            self.reload();
+        }
         if let Some(result) = Job::poll(&mut self.dropped) {
             match result {
                 Ok((path, true)) => self.visit(path),
@@ -200,6 +237,15 @@ impl Browser {
         if let Some(result) = Job::poll(&mut self.listing) {
             match result {
                 Ok(folder) => {
+                    // Rows are positions in the old listing. A reload keeps the highlighted
+                    // entry by name and never pairs old positions with the new entries.
+                    if let (Some(old), Some(i)) = (&self.folder, self.last_row)
+                        && let Some(&e) = self.rows.get(i)
+                    {
+                        self.keep = Some(old.entries[e].raw.clone());
+                    }
+                    self.rows.clear();
+                    self.last_row = None;
                     self.folder = Some(Arc::new(folder));
                     self.filter();
                 }
@@ -231,6 +277,14 @@ impl Browser {
                             .and_then(|v| v.path.file_name())
                             .and_then(find)
                     });
+                    if let Some(folder) = &self.folder {
+                        let shown: Vec<&OsStr> = self
+                            .rows
+                            .iter()
+                            .map(|&i| folder.entries[i].raw.as_os_str())
+                            .collect();
+                        self.selection.retain(&shown);
+                    }
                 }
                 Err(e) => {
                     // Rows still belong to the last applied filter. Never open one of them.
@@ -382,11 +436,18 @@ impl Browser {
     }
 
     pub fn show(&mut self, ui: &mut Ui, p: Paint, intent: &mut Option<Intent>, active: bool) {
-        let keyboard = active && !egui::Popup::is_any_open(ui.ctx());
+        let reviewing = self.review.active();
+        self.review.show(ui.ctx(), p);
+        let keyboard =
+            active && !egui::Popup::is_any_open(ui.ctx()) && !reviewing && !self.review.active();
         if keyboard && ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().wants_keyboard_input()
         {
-            self.viewer = None;
-            self.wide = false;
+            if self.viewer.is_some() {
+                self.viewer = None;
+                self.wide = false;
+            } else {
+                self.selection.clear();
+            }
         }
         if keyboard
             && ui.available_width() >= 840.
@@ -517,7 +578,19 @@ impl Browser {
             }
             if width > 720. {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    w::caption(ui, p, "Enter to open    ·    Drag a path to Terminal");
+                    if self.selection.len() > 1 {
+                        w::caption(
+                            ui,
+                            p,
+                            format!("{} selected    ·    Del moves files to the {BIN}", self.selection.len()),
+                        );
+                    } else {
+                        w::caption(ui, p, if cfg!(target_os = "macos") {
+                            "Double-click or Enter to open    ·    Cmd or Shift+click to select more"
+                        } else {
+                            "Double-click or Enter to open    ·    Ctrl or Shift+click to select more"
+                        });
+                    }
                 });
             }
         });
@@ -569,35 +642,64 @@ impl Browser {
             return;
         }
         let mut open = None;
-        let mut highlight = None;
         if self.open_when_sorted && self.sorting.is_none() && self.delayed.is_none() {
             self.open_when_sorted = false;
             open = Some(self.last_row.unwrap_or(0));
         }
+        let height = if compact { 37. } else { 42. };
+        let mut recycle = false;
         if keyboard && !ui.ctx().wants_keyboard_input() {
-            let (arrow, enter, up) = ui.input(|i| {
+            let page = ((ui.available_height() / height) as usize)
+                .saturating_sub(1)
+                .max(1);
+            let last = self.rows.len() - 1;
+            let focus = self.last_row.map(|n| n.min(last));
+            let (target, extend, enter, up, all, delete) = ui.input_mut(|i| {
+                let target = if i.key_pressed(Key::ArrowUp) {
+                    Some(focus.map_or(0, |n| n.saturating_sub(1)))
+                } else if i.key_pressed(Key::ArrowDown) {
+                    Some(focus.map_or(0, |n| (n + 1).min(last)))
+                } else if i.key_pressed(Key::PageUp) {
+                    Some(focus.map_or(0, |n| n.saturating_sub(page)))
+                } else if i.key_pressed(Key::PageDown) {
+                    Some(focus.map_or(0, |n| n.saturating_add(page).min(last)))
+                } else if i.key_pressed(Key::Home) {
+                    Some(0)
+                } else if i.key_pressed(Key::End) {
+                    Some(last)
+                } else {
+                    None
+                };
                 (
-                    if i.key_pressed(Key::ArrowUp) {
-                        -1
-                    } else if i.key_pressed(Key::ArrowDown) {
-                        1
-                    } else {
-                        0
-                    },
+                    target,
+                    i.modifiers.shift,
                     i.key_pressed(Key::Enter),
-                    i.key_pressed(Key::Backspace),
+                    i.modifiers.is_none() && i.key_pressed(Key::Backspace),
+                    i.consume_key(Modifiers::COMMAND, Key::A),
+                    // A Mac keyboard's delete key is Backspace; Cmd+Delete moves to the Trash.
+                    i.modifiers.is_none() && i.key_pressed(Key::Delete)
+                        || cfg!(target_os = "macos")
+                            && i.consume_key(Modifiers::MAC_CMD, Key::Backspace),
                 )
             });
             if up {
                 self.up();
                 return;
             }
-            if arrow != 0 {
-                self.last_row = Some(self.last_row.map_or(0, |n| {
-                    n.saturating_add_signed(arrow).min(self.rows.len() - 1)
-                }));
+            if let Some(t) = target {
+                let order = names(&self.rows, &folder);
+                if extend {
+                    self.selection.extend(&order, t, false);
+                } else {
+                    self.selection.only(order[t]);
+                }
+                self.last_row = Some(t);
                 self.scroll = true;
             }
+            if all {
+                self.selection.all(&names(&self.rows, &folder));
+            }
+            recycle |= delete;
             if enter {
                 // Enter straight after typing must not open a row from the unfiltered list.
                 if self.delayed.is_some() || self.sorting.is_some() {
@@ -611,7 +713,6 @@ impl Browser {
             }
         }
         ui.spacing_mut().item_spacing.y = 0.;
-        let height = if compact { 37. } else { 42. };
         let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("folder-list");
@@ -620,16 +721,29 @@ impl Browser {
             scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.42).max(0.));
             self.scroll = false;
         }
+        // Row events are collected here and applied after the list is drawn.
+        let mut clicked: Option<(usize, Modifiers)> = None;
+        let mut menu_row = None;
+        let picked = self.selection.len();
         scroll.show_rows(ui, height, self.rows.len(), |ui, range| {
             for i in range {
                 let e = &folder.entries[self.rows[i]];
-                let selected = self.last_row == Some(i);
+                let selected = self.selection.contains(&e.raw);
                 let (r, resp) = ui.allocate_exact_size(
                     vec2(ui.available_width(), height),
                     Sense::click_and_drag(),
                 );
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 w::row_fill(ui, p, r, &resp, selected);
+                if self.last_row == Some(i) && !selected && picked > 0 {
+                    // The keyboard focus row, when Ctrl+click left it unselected.
+                    ui.painter().rect_stroke(
+                        r.shrink(1.),
+                        5.,
+                        egui::Stroke::new(1_f32, p.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 let (symbol, color, kind) = match e.kind {
                     Kind::Folder => (Icon::Folder, p.amber, "Folder"),
                     Kind::Link => (Icon::Next, p.quiet, "Link"),
@@ -703,14 +817,52 @@ impl Browser {
                 if resp.drag_started() {
                     resp.dnd_set_drag_payload(path.clone());
                 }
-                if resp.clicked() {
-                    open = Some(i)
+                // A click selects; a double-click, Enter or a folder's chevron opens. With Ctrl
+                // or Shift held, every click selects, however quickly they come.
+                let m = ui.input(|i| i.modifiers);
+                let plain = !(m.command || m.shift);
+                if plain && resp.double_clicked() {
+                    open = Some(i);
+                } else if resp.clicked() {
+                    let on_chevron = e.kind == Kind::Folder
+                        && resp
+                            .interact_pointer_pos()
+                            .is_some_and(|pos| pos.x >= r.right() - 36.);
+                    if on_chevron && plain {
+                        open = Some(i);
+                    } else {
+                        clicked = Some((i, m));
+                    }
                 }
-                // The menu acts on the row it was opened on, so highlight that row.
                 if resp.secondary_clicked() {
-                    highlight = Some(i);
+                    menu_row = Some(i);
                 }
+                // The menu acts on the selection when it was opened on a selected row,
+                // otherwise on its own row, which a right-click selects.
+                let many = selected && picked > 1;
                 resp.context_menu(|ui| {
+                    if many {
+                        if ui.button(format!("Copy {picked} paths")).clicked() {
+                            let paths: Vec<String> = self
+                                .rows
+                                .iter()
+                                .map(|&j| &folder.entries[j])
+                                .filter(|e| self.selection.contains(&e.raw))
+                                .map(|e| label(&self.root.join(&e.raw)))
+                                .collect();
+                            ui.ctx().copy_text(paths.join("\n"));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(format!("Move to {BIN}…")).shortcut_text("Del"))
+                            .clicked()
+                        {
+                            recycle = true;
+                            ui.close();
+                        }
+                        return;
+                    }
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(label(&path));
                         ui.close();
@@ -733,18 +885,47 @@ impl Browser {
                             ui.close();
                         }
                     }
+                    if e.kind == Kind::File {
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(format!("Move to {BIN}…")).shortcut_text("Del"))
+                            .clicked()
+                        {
+                            recycle = true;
+                            ui.close();
+                        }
+                    }
                 });
                 if clipped {
                     resp.on_hover_text(&e.name);
                 }
             }
         });
-        if let Some(i) = highlight {
+        if let Some((i, m)) = clicked {
+            let order = names(&self.rows, &folder);
+            if m.shift {
+                self.selection.extend(&order, i, m.command);
+            } else if m.command {
+                self.selection.toggle(order[i]);
+            } else {
+                self.selection.only(order[i]);
+            }
             self.last_row = Some(i);
+        }
+        if let Some(i) = menu_row {
+            let name = folder.entries[self.rows[i]].raw.as_os_str();
+            if !self.selection.contains(name) {
+                self.selection.only(name);
+            }
+            self.last_row = Some(i);
+        }
+        if recycle {
+            self.recycle(&folder);
         }
         if let Some(i) = open.filter(|&i| i < self.rows.len()) {
             self.last_row = Some(i);
             let e = &folder.entries[self.rows[i]];
+            self.selection.only(&e.raw);
             let path = self.root.join(&e.raw);
             self.error = None;
             match e.kind {
@@ -771,4 +952,59 @@ impl Browser {
             }
         }
     }
+
+    /// Hand the picked files to the review. Only regular files qualify; anything else picked
+    /// is listed there as skipped, so nothing is dropped without saying so.
+    fn recycle(&mut self, folder: &Folder) {
+        // Only what is highlighted as selected. A focus row without a selection (after Escape,
+        // or after Ctrl+click took the last entry out) is never moved.
+        let picked: Vec<usize> = self
+            .rows
+            .iter()
+            .copied()
+            .filter(|&r| self.selection.contains(&folder.entries[r].raw))
+            .collect();
+        let mut files = Vec::new();
+        let mut skipped = Vec::new();
+        let mut folders = 0;
+        for r in picked {
+            let e = &folder.entries[r];
+            let reason = match e.kind {
+                Kind::File => {
+                    files.push(self.root.join(&e.raw));
+                    continue;
+                }
+                Kind::Folder => {
+                    folders += 1;
+                    "folders can't be moved from Files yet"
+                }
+                Kind::Link => "links are never moved",
+                Kind::Other => "devices and special files are never moved",
+            };
+            skipped.push(format!("{} — {reason}", label(&self.root.join(&e.raw))));
+        }
+        self.error = if files.is_empty() {
+            Some(if skipped.is_empty() {
+                "Select one or more files to move.".into()
+            } else if folders == skipped.len() {
+                "Folders can't be moved from Files yet. Select files, or inspect the folder in Storage."
+                    .into()
+            } else {
+                "Only files can be moved from Files. Links, devices and folders stay where they are."
+                    .into()
+            })
+        } else if files.len() > MAX_FILES {
+            Some(format!("Review up to {MAX_FILES} files at a time."))
+        } else {
+            self.review.start_files(files, skipped);
+            None
+        };
+    }
+}
+
+/// The names of the shown entries, in display order.
+fn names<'a>(rows: &[usize], folder: &'a Folder) -> Vec<&'a OsStr> {
+    rows.iter()
+        .map(|&i| folder.entries[i].raw.as_os_str())
+        .collect()
 }
