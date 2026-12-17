@@ -103,6 +103,8 @@ pub struct Workbench {
     /// until another page moves the workbench somewhere else.
     files_root: PathBuf,
     geometry: saved::Geometry,
+    /// The Files folder saved last time, kept when this window never shows Files.
+    saved_files: Option<PathBuf>,
 }
 
 impl Workbench {
@@ -133,7 +135,13 @@ impl Workbench {
             storage: storage::Storage::default(),
             terminals: term::Tabs::new_in(ctx, opts.profile, window),
             files_root: opts.root.clone(),
-            geometry: saved::Geometry::default(),
+            geometry: saved::Geometry::opening(
+                opts.size,
+                opts.position,
+                opts.maximized,
+                ctx.pixels_per_point(),
+            ),
+            saved_files: opts.saved.as_ref().and_then(|s| s.folder("files")),
             root: opts.root,
             pending_file: opts.file,
             overlay: opts.qa_overlay.map(palette::Palette::new),
@@ -534,6 +542,11 @@ impl Workbench {
         s.set("page", self.page.name());
         self.geometry.remember(&mut s);
         self.browser.remember(&mut s);
+        if s.get("files").is_none()
+            && let Some(folder) = &self.saved_files
+        {
+            s.set_path("files", folder);
+        }
         self.terminals.remember(&mut s);
         let (metric, mode) = self.storage.preferences();
         s.set("storage.metric", metric);
@@ -862,6 +875,23 @@ mod header_tests {
         );
         assert!(launcher.right() <= width - 150.);
         (pages, launcher, intent)
+    }
+
+    #[test]
+    fn a_window_that_never_shows_files_keeps_the_saved_files_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().canonicalize().unwrap();
+        let mut saved = saved::Saved::default();
+        saved.set_path("files", &folder);
+        // As with --cwd: this launch names its own folder and opens on another page.
+        let mut opts = crate::Options::at(std::env::temp_dir());
+        opts.page = Page::Apps;
+        opts.launch.explicit_root = true;
+        opts.saved = Some(saved);
+        let cc = eframe::CreationContext::_new_kittest(Context::default());
+        let app = Workbench::new(&cc, opts);
+        assert!(app.browser.root.as_os_str().is_empty());
+        assert_eq!(app.remember().folder("files"), Some(folder));
     }
 
     #[test]

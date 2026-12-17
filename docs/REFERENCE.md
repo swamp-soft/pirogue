@@ -166,7 +166,7 @@ A new window reopens with the theme, size, position, maximized state and page
 it had when Pirogue last closed. It also restores the Files folder, sort and
 **Hidden** setting, the preview width, the Storage sort and view, the terminal
 text size and where a new split divides the window. A remembered position is
-used only while it is on a connected monitor. Storage reopens on its list of
+used on Windows, and only while it is on a connected monitor. Storage reopens on its list of
 volumes rather than scanning again. `--theme`, `--size`, `--cwd`, `--open` and
 any page or command option take precedence. Preferences live in
 `desktop\state-v1.txt` in the Pirogue state folder (`%LOCALAPPDATA%\Pirogue` on

@@ -181,6 +181,21 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// The window as it opens. A window that opens maximized and stays that way
+    /// never reports the size it restores to, so it starts from the one it was given.
+    pub fn opening(
+        size: [f32; 2],
+        position: Option<egui::Pos2>,
+        maximized: bool,
+        scale: f32,
+    ) -> Self {
+        Self {
+            position,
+            size: egui::vec2(size[0], size[1]),
+            maximized,
+            scale,
+        }
+    }
     /// Track the window each frame. A minimized or full-screen window keeps
     /// its last normal size, and a maximized one keeps the size it restores to.
     pub fn track(&mut self, ctx: &egui::Context) {
@@ -246,7 +261,7 @@ fn on_screen(position: egui::Pos2, size: egui::Vec2, scale: f32) -> bool {
     if !(position.x.is_finite() && position.y.is_finite()) {
         return false;
     }
-    let scale = if scale.is_finite() && scale > 0.25 {
+    let scale = if scale.is_finite() && (0.25..=8.).contains(&scale) {
         scale
     } else {
         1.
@@ -295,12 +310,13 @@ fn restore(opts: &mut Options, saved: Saved) {
     {
         opts.theme = theme;
     }
-    if !opts.launch.explicit_size
-        && let Some((position, size)) = window(&saved)
-    {
-        opts.size = [size.x, size.y];
-        let scale = saved.number("scale").unwrap_or(1.);
-        opts.position = position.filter(|&p| on_screen(p, size, scale));
+    if !opts.launch.explicit_size {
+        if let Some((position, size)) = window(&saved) {
+            opts.size = [size.x, size.y];
+            let scale = saved.number("scale").unwrap_or(1.);
+            opts.position = position.filter(|&p| on_screen(p, size, scale));
+        }
+        // Maximized stands on its own: a damaged or missing size never un-maximizes.
         opts.maximized = saved.flag("maximized").unwrap_or(false);
     }
     if !opts.launch.explicit_page
@@ -407,6 +423,25 @@ mod tests {
         let mut small = Options::at(std::env::temp_dir());
         restore(&mut small, saved);
         assert_eq!(small.size, [1360., 850.]);
+    }
+
+    #[test]
+    fn a_window_that_stays_maximized_keeps_its_size_and_state() {
+        // Opened maximized from a saved session and closed without restoring it.
+        let geometry = Geometry::opening([1200., 800.], None, true, 1.5);
+        let mut saved = Saved::default();
+        geometry.remember(&mut saved);
+        assert_eq!(saved.flag("maximized"), Some(true));
+        assert!(window(&saved).is_some(), "the restore size was dropped");
+        let mut opts = Options::at(std::env::temp_dir());
+        restore(&mut opts, saved.clone());
+        assert!(opts.maximized);
+        assert_eq!(opts.size, [1200., 800.]);
+        // Maximized is restored even when the saved size is unusable.
+        saved.set("window", "0 0 10 10");
+        let mut opts = Options::at(std::env::temp_dir());
+        restore(&mut opts, saved);
+        assert!(opts.maximized);
     }
 
     #[test]
