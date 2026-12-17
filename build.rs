@@ -14,8 +14,10 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let icon = logo::rgba(64);
+    let icon = logo::rgba(64, &logo::DEFAULT);
     fs::write(out.join("piro.rgba"), &icon).unwrap();
+    // The title bar and window icon switch to this one only in the airceo theme.
+    fs::write(out.join("piro-airceo.rgba"), logo::rgba(64, &logo::AIRCEO)).unwrap();
     let target = env::var("TARGET").unwrap();
     if target != "x86_64-pc-windows-msvc" {
         return;

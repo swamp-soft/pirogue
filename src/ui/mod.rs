@@ -86,6 +86,8 @@ pub(crate) enum Overlay {
 
 pub struct Workbench {
     logo: egui::TextureHandle,
+    /// The theme the logo and window icon were last drawn for.
+    logo_theme: Theme,
     page: Page,
     theme: Theme,
     opened: std::time::Instant,
@@ -121,11 +123,8 @@ impl Workbench {
     fn window(ctx: &egui::Context, opts: crate::Options, window: egui::ViewportId) -> Self {
         let mut app = Self {
             close_permitted: false,
-            logo: ctx.load_texture(
-                "pirogue",
-                egui::ColorImage::from_rgba_unmultiplied([64, 64], ICON),
-                egui::TextureOptions::LINEAR,
-            ),
+            logo: logo_texture(ctx, opts.theme),
+            logo_theme: opts.theme,
             page: opts.page,
             theme: opts.theme,
             opened: std::time::Instant::now(),
@@ -257,6 +256,7 @@ impl Workbench {
         ctx.request_repaint();
     }
     fn header(&mut self, ui: &mut Ui, p: Paint, intent: &mut Option<Intent>) {
+        self.sync_logo(ui.ctx());
         let bar = ui.max_rect();
         let ink = chrome::Ink {
             text: p.secondary,
@@ -742,6 +742,30 @@ impl Workbench {
 }
 
 const ICON: &[u8; 64 * 64 * 4] = include_bytes!(concat!(env!("OUT_DIR"), "/piro.rgba"));
+const ICON_AIRCEO: &[u8; 64 * 64 * 4] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/piro-airceo.rgba"));
+
+/// Whether a theme shows airceo's logo. Every other theme shows the default one.
+fn airceo_logo(theme: Theme) -> bool {
+    theme.id() == pirogue::themes::AIRCEO
+}
+
+/// The logo for a theme: airceo's colors in that theme, the default everywhere else.
+fn logo_rgba(theme: Theme) -> &'static [u8; 64 * 64 * 4] {
+    if airceo_logo(theme) {
+        ICON_AIRCEO
+    } else {
+        ICON
+    }
+}
+
+fn logo_texture(ctx: &egui::Context, theme: Theme) -> egui::TextureHandle {
+    ctx.load_texture(
+        "pirogue",
+        egui::ColorImage::from_rgba_unmultiplied([64, 64], logo_rgba(theme)),
+        egui::TextureOptions::LINEAR,
+    )
+}
 
 /// Shift can turn a digit into punctuation (e.g. 1 into ! under X11).
 /// Prefer the layout's digit, then the physical number row. Consume only
@@ -792,11 +816,29 @@ fn workbench_key(input: &mut egui::InputState, key: Key) -> bool {
                     && input.consume_key(Modifiers::MAC_CMD, key))
 }
 
-pub fn app_icon() -> egui::IconData {
+impl Workbench {
+    /// Follow the window's theme: airceo's logo and window icon in that theme, the
+    /// default everywhere else. Only a change of artwork reaches the window system.
+    fn sync_logo(&mut self, ctx: &egui::Context) {
+        if self.logo_theme == self.theme {
+            return;
+        }
+        let changed = airceo_logo(self.logo_theme) != airceo_logo(self.theme);
+        self.logo_theme = self.theme;
+        if changed {
+            self.logo = logo_texture(ctx, self.theme);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                app_icon(self.theme),
+            ))));
+        }
+    }
+}
+
+pub fn app_icon(theme: Theme) -> egui::IconData {
     egui::IconData {
         width: 64,
         height: 64,
-        rgba: ICON.to_vec(),
+        rgba: logo_rgba(theme).to_vec(),
     }
 }
 
@@ -804,6 +846,17 @@ pub fn app_icon() -> egui::IconData {
 mod header_tests {
     use super::*;
     use egui::{Context, Event, PointerButton, Pos2, RawInput, ViewportId};
+
+    #[test]
+    fn only_the_airceo_theme_switches_the_logo() {
+        let airceo = Theme::parse("airceo").unwrap();
+        assert_ne!(logo_rgba(airceo)[..], logo_rgba(Theme::BAYOU)[..]);
+        for theme in Theme::all() {
+            let expected: &[u8] = if theme == airceo { ICON_AIRCEO } else { ICON };
+            assert_eq!(logo_rgba(theme)[..], *expected, "{}", theme.id());
+        }
+        assert_eq!(app_icon(Theme::BAYOU).rgba, ICON.to_vec());
+    }
 
     #[test]
     fn shifted_number_row_selects_pages_and_preserves_terminal_input() {

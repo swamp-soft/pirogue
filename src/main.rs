@@ -403,7 +403,7 @@ fn start(worker: bool) -> io::Result<()> {
   --files   --open FILE   --search   --storage   --apps   --query TERMS
   --room   --agent-view   --hardware-view   --display-view   (Hogwatch)
   --list-themes    --export-theme ID FILE.ini
-  Themes    bayou, midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight
+  Themes    bayou, airceo, midnight, oled, nord, gruvbox, tokyo-night, catppuccin, daylight
   Ctrl+Shift+P opens commands. Use piro --help for CLI tools.",
                 false,
             );
@@ -431,7 +431,7 @@ fn start(worker: bool) -> io::Result<()> {
         .with_title(title)
         .with_decorations(options.native_frame)
         .with_app_id("pirogue")
-        .with_icon(ui::app_icon())
+        .with_icon(ui::app_icon(options.theme))
         .with_inner_size(options.size)
         .with_min_inner_size([560., 420.])
         .with_active(options.shot.is_none())

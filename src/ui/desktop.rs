@@ -147,7 +147,7 @@ impl Windows {
             })
             .with_decorations(native)
             .with_app_id("pirogue")
-            .with_icon(app_icon())
+            .with_icon(app_icon(options.theme))
             .with_inner_size(options.size)
             .with_min_inner_size([560., 420.])
             .with_drag_and_drop(true)

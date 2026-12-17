@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **airceo theme.** Graphite with neon blue and violet joins the built-in themes. bayou stays the default. Built-in theme names are lowercase and both apps list them in one order: the app's own theme, airceo, then the seven shared palettes. The logo and window icon switch to airceo's colors only in that theme.
 - **Copying from terminal apps.** Apps that select text themselves, such as Claude Code's full-screen view, now copy it when you finish a drag or use `/copy`, also over SSH. Pirogue accepts a program's clipboard write only within three seconds of input that program received: a click or drag it captured, or a key press while it fills the screen.
 - **Clipboard reads.** A program that asks to read the clipboard waits for **Allow once** or **Deny** in its tab. The status bar reports every clipboard write and read.
 - **Larger pastes.** Pastes, clipboard writes and reads are limited to 64 MiB, up from 1 MiB for pastes. Paste text is checked in one pass, and the review shows a preview of the first 200 lines, so a large paste no longer slows the window.
