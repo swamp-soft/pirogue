@@ -470,3 +470,99 @@ fn desktop_pty_moves_the_live_session_and_rejects_a_busy_target() {
             .all(|&msg| s.lines().any(|l| l.trim() == msg))
     });
 }
+
+/// Ctrl+click on a path in program output opens it, resolved against the
+/// shell's current folder (read from the process), not just the tab's start.
+#[test]
+#[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
+fn desktop_pty_links() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("renders")).unwrap();
+    std::fs::write(dir.path().join("renders/hull.md"), "# hull").unwrap();
+    std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub/inner.md"), "# inner").unwrap();
+    let mut h = Harness::new(dir.path());
+    h.wait("prompt", |t| t.display.text().contains(" >"));
+    h.send(Event::Paste(
+        "cd sub && echo Update(../renders/hull.md:7) inner.md plain".into(),
+    ));
+    h.send(enter());
+    let out = h.wait("echo", |t| {
+        t.display
+            .text()
+            .lines()
+            .any(|s| s.trim().starts_with("Update(../renders/hull.md:7)"))
+    });
+    let ime = out.platform_output.ime.unwrap();
+    let (top, cell) = (ime.rect.min, ime.cursor_rect.size());
+    let text = h.tabs.tabs[0].term.display.text();
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, s)| s.trim().starts_with("Update("))
+        .unwrap();
+    let at = |word: &str| {
+        let col = line.find(word).unwrap() + 1;
+        top + vec2((col as f32 + 0.5) * cell.x, (row as f32 + 0.5) * cell.y)
+    };
+    let ctrl_click = |h: &mut Harness, pos: Pos2| {
+        // Hover until the worker has resolved the path, then Ctrl+click.
+        let start = Instant::now();
+        while h.tabs.tabs[0]
+            .links
+            .at(row, ((pos.x - top.x) / cell.x) as usize)
+            .is_none()
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            h.send(Event::PointerMoved(pos));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for pressed in [true, false] {
+            h.send(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::CTRL,
+            });
+        }
+        h.tabs.take_open()
+    };
+    // Hovering underlines the resolved path at its row.
+    let pos = at("renders");
+    let start = Instant::now();
+    while h.tabs.tabs[0]
+        .links
+        .at(row, ((pos.x - top.x) / cell.x) as usize)
+        .is_none()
+        && start.elapsed() < Duration::from_secs(5)
+    {
+        h.send(Event::PointerMoved(pos));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let underline = top.y + (row as f32 + 1.) * cell.y - 1.5;
+    let frame = h.send(Event::PointerMoved(pos));
+    assert!(frame.shapes.iter().any(|s| matches!(
+        &s.shape,
+        egui::Shape::LineSegment { points, .. }
+            if (points[0].y - underline).abs() < 0.6 && points[1].x - points[0].x > cell.x * 10.
+    )));
+    let hull = ctrl_click(&mut h, at("renders")).expect("relative path from the shell's folder");
+    assert_eq!(
+        hull.path,
+        std::fs::canonicalize(dir.path().join("renders/hull.md")).unwrap()
+    );
+    assert_eq!((hull.line, hull.folder), (Some(7), false));
+    // inner.md exists only in `sub`, where the shell is now; the tab started in `dir`.
+    let inner = ctrl_click(&mut h, at("inner.md")).expect("bare name in the shell's folder");
+    assert_eq!(
+        inner.path,
+        std::fs::canonicalize(dir.path().join("sub/inner.md")).unwrap()
+    );
+    assert_eq!(ctrl_click(&mut h, at("plain")), None);
+    // A plain click on a link selects text as before and opens nothing.
+    let pos = at("inner.md");
+    h.send(Event::PointerMoved(pos));
+    h.send(button(pos, true));
+    h.send(button(pos, false));
+    assert_eq!(h.tabs.take_open(), None);
+}

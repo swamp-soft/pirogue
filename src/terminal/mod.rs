@@ -3,9 +3,10 @@
 pub mod clipboard;
 mod colors;
 pub mod copy;
+pub mod links;
 mod recipient;
 pub use colors::Palette;
-pub use recipient::session_programs;
+pub use recipient::{session_programs, working_dirs};
 pub mod input;
 
 use crate::files::{invalid, regular};

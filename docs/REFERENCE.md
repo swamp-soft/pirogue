@@ -118,6 +118,13 @@ it opens. Shells can have work of their own, even if no child appears.
 Confirmation covers normal close requests in Pirogue. It cannot keep a job
 alive after a forced termination or protect sessions in other applications.
 
+File paths in any program's output, including agent tool lines such as
+`Update(src\main.rs)`, are underlined on hover when they exist. Relative paths
+are resolved against the folder of the program the tab is running (an agent or
+the shell), then the tab's starting folder. Ctrl+click opens files in the Files
+viewer and folders in Files. Links never run anything; network paths, URLs and
+links to files are ignored.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Shift+P | Search commands, themes and optional Hogwatch views |
@@ -133,6 +140,7 @@ alive after a forced termination or protect sessions in other applications.
 | Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |
 | Shift+drag | Select text while a terminal application captures the mouse |
+| Ctrl+click a path (Cmd+click on a Mac) | Open the file or folder in Files, at its line when the text ends in `:LINE` |
 | Shift+Page Up / Page Down | Scroll one page |
 | Ctrl+plus / minus / 0 | Increase, decrease or reset terminal text size |
 | Ctrl+L / Ctrl+R in Files | Edit the folder path or refresh |

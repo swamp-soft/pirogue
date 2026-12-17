@@ -632,6 +632,21 @@ impl Workbench {
             self.page = Page::Files;
             ctx.request_repaint();
         }
+        if !self.terminals.closing()
+            && self.page == Page::Terminal
+            && self.overlay.is_none()
+            && let Some(link) = self.terminals.take_open()
+        {
+            self.accept(
+                ctx,
+                if link.folder {
+                    Intent::Browse(link.path)
+                } else {
+                    Intent::Open(link.path, link.line)
+                },
+            );
+            ctx.request_repaint();
+        }
         self.terminals.confirm_close(ctx, p, busy);
         if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
             self.page = Page::Terminal;
