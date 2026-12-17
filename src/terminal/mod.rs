@@ -146,7 +146,8 @@ struct Shared {
     bell: AtomicBool,
     info: Mutex<Info>,
     tx: OnceLock<EventLoopSender>,
-    copy: Mutex<Option<copy::Request>>,
+    write: Mutex<Option<copy::Write>>,
+    read: Mutex<Option<copy::Read>>,
 }
 #[derive(Clone)]
 struct Listener(Arc<Shared>);
@@ -166,7 +167,8 @@ impl Listener {
                 burst: (Instant::now(), 0),
             }),
             tx: OnceLock::new(),
-            copy: Mutex::new(None),
+            write: Mutex::new(None),
+            read: Mutex::new(None),
         }))
     }
     fn wake(&self) {
@@ -186,11 +188,17 @@ impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
             // No child-supplied title, link or notification crosses into app chrome.
-            // A clipboard write waits here for the UI, which accepts it only right after a
-            // mouse gesture the program received. Clipboard reads are disabled in Config.
+            // Clipboard requests wait here for the UI: it accepts a write only right after
+            // input the program received, and answers a read only when the user allows it.
             Event::ClipboardStore(ClipboardType::Clipboard, text) => {
-                if let Ok(mut slot) = self.0.copy.lock() {
-                    *slot = Some(copy::Request::new(text));
+                if let Ok(mut slot) = self.0.write.lock() {
+                    *slot = Some(copy::Write::new(text));
+                }
+                self.signal();
+            }
+            Event::ClipboardLoad(ClipboardType::Clipboard, format) => {
+                if let Ok(mut slot) = self.0.read.lock() {
+                    *slot = Some(copy::Read::new(format));
                 }
                 self.signal();
             }
@@ -445,11 +453,19 @@ impl Terminal {
         self.proxy.0.bell.swap(false, Ordering::AcqRel)
     }
     /// The latest clipboard write the program requested, once.
-    pub fn take_copy(&self) -> Option<copy::Request> {
-        self.proxy.0.copy.lock().ok()?.take()
+    pub fn take_write(&self) -> Option<copy::Write> {
+        self.proxy.0.write.lock().ok()?.take()
+    }
+    /// The latest clipboard read the program requested, once.
+    pub fn take_read(&self) -> Option<copy::Read> {
+        self.proxy.0.read.lock().ok()?.take()
+    }
+    /// Answer a clipboard read with text the user allowed the program to see.
+    pub fn answer(&self, read: &copy::Read, text: &str) {
+        self.input(read.reply(text));
     }
     pub fn input(&self, data: Vec<u8>) {
-        if !data.is_empty() && data.len() <= 1_048_600 && !self.exited() {
+        if !data.is_empty() && data.len() <= input::INPUT_LIMIT && !self.exited() {
             let _ = self.tx.send(Msg::Input(data.into()));
         }
     }
@@ -548,11 +564,11 @@ impl Terminal {
     }
 }
 
-/// Programs may ask to write the clipboard (OSC 52) but never to read it.
+/// Programs may ask to write or read the clipboard (OSC 52). The UI decides each request.
 fn config() -> Config {
     Config {
         scrolling_history: 6_000,
-        osc52: Osc52::OnlyCopy,
+        osc52: Osc52::CopyPaste,
         ..Config::default()
     }
 }
@@ -593,37 +609,39 @@ mod tests {
     }
 
     #[test]
-    fn programs_can_ask_to_write_the_clipboard_but_never_read_it() {
+    fn programs_can_ask_to_write_and_read_the_clipboard() {
         let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07");
         assert!(
             seen.contains(&"ClipboardStore(Clipboard, hi)".to_string()),
             "{seen:?}"
         );
         assert!(
-            !seen.iter().any(|e| e.starts_with("ClipboardLoad")),
+            seen.contains(&"ClipboardLoad(Clipboard)".to_string()),
             "{seen:?}"
         );
     }
 
     #[test]
-    fn the_latest_clipboard_write_waits_for_the_ui_once() {
+    fn the_latest_clipboard_requests_wait_for_the_ui_once() {
         let (proxy, woken) = listener();
-        proxy.send_event(Event::ClipboardStore(
-            ClipboardType::Clipboard,
-            "one".into(),
-        ));
-        proxy.send_event(Event::ClipboardStore(
-            ClipboardType::Clipboard,
-            "two".into(),
-        ));
+        let store = |ty, text: &str| Event::ClipboardStore(ty, text.into());
+        proxy.send_event(store(ClipboardType::Clipboard, "one"));
+        proxy.send_event(store(ClipboardType::Clipboard, "two"));
         // X11's primary selection isn't the clipboard and never reaches it.
-        proxy.send_event(Event::ClipboardStore(
-            ClipboardType::Selection,
-            "three".into(),
-        ));
+        proxy.send_event(store(ClipboardType::Selection, "three"));
         assert!(woken.try_recv().is_ok());
-        let request = proxy.0.copy.lock().unwrap().take().unwrap();
-        assert_eq!(request.text.as_deref(), Ok("two"));
-        assert!(proxy.0.copy.lock().unwrap().is_none());
+        let write = proxy.0.write.lock().unwrap().take().unwrap();
+        assert_eq!(write.text.as_deref(), Ok("two"));
+        assert!(proxy.0.write.lock().unwrap().is_none());
+
+        let load = |ty, tag: &'static str| {
+            Event::ClipboardLoad(ty, Arc::new(move |text: &str| format!("{tag}:{text}")))
+        };
+        proxy.send_event(load(ClipboardType::Selection, "primary"));
+        assert!(proxy.0.read.lock().unwrap().is_none());
+        proxy.send_event(load(ClipboardType::Clipboard, "first"));
+        proxy.send_event(load(ClipboardType::Clipboard, "second"));
+        let read = proxy.0.read.lock().unwrap().take().unwrap();
+        assert_eq!(read.reply("hi"), b"second:hi");
     }
 }

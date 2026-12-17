@@ -20,13 +20,19 @@ cannot verify who produced the download.
 - The default shell keeps history in process memory for the current session.
   A leading space skips Piro's history. Terminal scrollback, process arguments
   and a program's own history or logs can still contain that command.
-- Programs can't read the clipboard. A program can replace it with OSC 52
-  only within three seconds of a click or drag that program received in its
-  own tab, which is how a terminal app copies its own selection. Output that
-  arrives on its own, such as a file printed with `cat` or a background job,
-  can't change the clipboard, and keystrokes don't count as a gesture. The
-  status bar reports every write, accepted or blocked, and writes over 1 MiB
-  are blocked. Pasting multiple lines requires review.
+- A program can replace the clipboard with OSC 52 only within three seconds
+  of input it received in its own tab: a click or drag it captured, or a key
+  press while it fills the screen. That's how a terminal app copies its own
+  selection. Output that arrives on its own, such as a file printed with `cat`
+  or a background job, can't change the clipboard. Neither can the Enter that
+  started it, because a shell prompt doesn't fill the screen.
+- A program can read the clipboard only when you allow it, once per request.
+  Pirogue asks in the tab and answers a denial with empty text. Hogwatch tabs
+  refuse reads without asking. The clipboard can hold passwords and tokens, and
+  anything in the tab can ask, a remote host included.
+- The status bar reports every clipboard write and read, accepted or not.
+  Pastes, writes and reads are limited to 64 MiB each. Pasting multiple lines
+  requires review.
   A program can still interpret any individual key, pasted character or mouse
   gesture as an action. Pasting is disabled in dedicated Hogwatch tabs.
 - Protect screenshots, clipboard contents, command output and machine-readable

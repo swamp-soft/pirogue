@@ -127,31 +127,83 @@ pub fn mouse(
     Some(result)
 }
 
-pub const PASTE_LIMIT: usize = 1_048_576;
-pub fn prepare_paste(text: &str) -> io::Result<(String, bool)> {
-    if text.len() > PASTE_LIMIT {
-        return Err(invalid("Paste is limited to 1 MiB"));
-    }
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    if text
-        .chars()
-        .any(|c| !matches!(c, '\n' | '\t') && crate::files::unsafe_text_char(c))
-    {
-        return Err(invalid(
-            "Paste contains escape, control or direction characters",
-        ));
-    }
-    let review = text.contains(['\n', '\t']) || text.len() > 4096;
-    Ok((text, review))
+/// The most text that moves between the clipboard and a terminal at once, in either direction:
+/// a paste, a program's clipboard write or the answer to its clipboard read.
+pub const TEXT_LIMIT: usize = 64 << 20;
+/// The most bytes typed into a terminal at once: a base64 clipboard answer to `TEXT_LIMIT` bytes,
+/// with its escape sequence.
+pub const INPUT_LIMIT: usize = TEXT_LIMIT.div_ceil(3) * 4 + 64;
+
+/// Paste text that passed validation, with line endings normalized to `\n`. Only
+/// [`prepare_paste`] makes one, so text is checked and copied once however it's delivered.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    text: String,
+    review: bool,
 }
 
-pub fn paste_bytes(text: &str, mode: TermMode) -> io::Result<Vec<u8>> {
-    let (text, _) = prepare_paste(text)?;
-    Ok(if mode.contains(TermMode::BRACKETED_PASTE) {
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.replace('\n', "\r").into_bytes()
-    })
+impl Checked {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    /// Text with a newline or tab, or over 4 KiB, can run commands or hide them. Ask first.
+    pub fn needs_review(&self) -> bool {
+        self.review
+    }
+    /// The bytes to type. Bracketed paste wraps the text. Otherwise each newline becomes the
+    /// carriage return a key press sends. The text's buffer is reused.
+    pub fn into_bytes(self, mode: TermMode) -> Vec<u8> {
+        let mut bytes = self.text.into_bytes();
+        if mode.contains(TermMode::BRACKETED_PASTE) {
+            const START: &[u8] = b"\x1b[200~";
+            const END: &[u8] = b"\x1b[201~";
+            bytes.reserve_exact(START.len() + END.len());
+            bytes.splice(0..0, START.iter().copied());
+            bytes.extend_from_slice(END);
+        } else {
+            for b in &mut bytes {
+                if *b == b'\n' {
+                    *b = b'\r';
+                }
+            }
+        }
+        bytes
+    }
+}
+
+/// Check and normalize paste text in one pass: `\r\n` and `\r` become `\n`, and escape,
+/// control or direction characters reject the whole paste, so a payload can't end bracketed
+/// paste early or reorder what the reviewer saw.
+pub fn prepare_paste(text: &str) -> io::Result<Checked> {
+    if text.len() > TEXT_LIMIT {
+        return Err(invalid(format!(
+            "Paste is limited to {} MiB",
+            TEXT_LIMIT >> 20
+        )));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut review = text.len() > 4096;
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push('\n');
+                review = true;
+            }
+            '\n' | '\t' => {
+                out.push(c);
+                review = true;
+            }
+            c if crate::files::unsafe_text_char(c) => {
+                return Err(invalid(
+                    "Paste contains escape, control or direction characters",
+                ));
+            }
+            c => out.push(c),
+        }
+    }
+    Ok(Checked { text: out, review })
 }
 
 pub fn path_word(profile: Profile, path: &Path) -> io::Result<String> {
@@ -213,7 +265,8 @@ mod tests {
     #[test]
     fn paste_preserves_joiners_but_filters_direction_and_escape_characters() {
         let text = "👨‍👩‍👧‍👦 می\u{200c}خواهم";
-        assert_eq!(prepare_paste(text).unwrap(), (text.into(), false));
+        let checked = prepare_paste(text).unwrap();
+        assert_eq!((checked.text(), checked.needs_review()), (text, false));
         for invalid in ["\x1b", "\u{200b}", "\u{2069}", "\u{202e}"] {
             assert!(prepare_paste(invalid).is_err());
         }
@@ -221,11 +274,23 @@ mod tests {
     #[test]
     fn bracketed_paste_cannot_be_terminated_by_payload() {
         let m = TermMode::BRACKETED_PASTE;
-        assert!(paste_bytes("alpha\x1b[201~\n", m).is_err());
-        assert!(paste_bytes("alpha\u{009b}201~\n", m).is_err());
-        assert_eq!(paste_bytes("a\r\nb", m).unwrap(), b"\x1b[200~a\nb\x1b[201~");
-        assert!(prepare_paste("a\rb").unwrap().1);
-        assert!(!prepare_paste("hello").unwrap().1);
+        assert!(prepare_paste("alpha\x1b[201~\n").is_err());
+        assert!(prepare_paste("alpha\u{009b}201~\n").is_err());
+        let bytes = |text: &str, mode| prepare_paste(text).unwrap().into_bytes(mode);
+        assert_eq!(bytes("a\r\nb\rc", m), b"\x1b[200~a\nb\nc\x1b[201~");
+        assert_eq!(bytes("a\r\nb\n", TermMode::empty()), b"a\rb\r");
+        assert!(prepare_paste("a\rb").unwrap().needs_review());
+        assert!(!prepare_paste("hello").unwrap().needs_review());
+        assert!(prepare_paste(&"x".repeat(4097)).unwrap().needs_review());
         assert!(path_word(Profile::Piro, Path::new("a\nb")).is_err());
+    }
+    #[test]
+    fn the_text_limit_is_inclusive() {
+        let at = "x".repeat(TEXT_LIMIT);
+        assert_eq!(prepare_paste(&at).unwrap().text().len(), TEXT_LIMIT);
+        assert!(prepare_paste(&(at + "x")).is_err());
+        // A clipboard answer to the largest text still fits one terminal input.
+        let base64 = TEXT_LIMIT.div_ceil(3) * 4;
+        assert!(base64 + "\x1b]52;c;\x1b\\".len() <= INPUT_LIMIT);
     }
 }

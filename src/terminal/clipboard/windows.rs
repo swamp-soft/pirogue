@@ -1,7 +1,7 @@
 //! Windows Snipping Tool and other applications can publish a registered
 //! PNG, a packed DIB or a device bitmap for which Windows synthesizes a DIB.
-use super::{Content, Mode, Request, check_size, no_image};
-use crate::{files::invalid, terminal::input::PASTE_LIMIT};
+use super::{Content, Mode, Request, check_size, no_image, no_text};
+use crate::{files::invalid, terminal::input::TEXT_LIMIT};
 use clipboard_win::{Clipboard, formats::*, is_format_avail, raw};
 use image::{
     DynamicImage, ImageDecoder, Limits, RgbaImage,
@@ -120,11 +120,11 @@ fn decode(mut bytes: Vec<u8>, is_png: bool) -> io::Result<RgbaImage> {
 
 pub(super) fn read(req: Request, shortcut: bool) -> io::Result<Content> {
     let guard = open(req)?;
-    if matches!(req.mode, Mode::Paste | Mode::MissingImage) && has_text() {
+    if matches!(req.mode, Mode::Paste | Mode::MissingImage | Mode::Text) && has_text() {
         if req.mode == Mode::MissingImage {
             return Ok(Content::Handled);
         }
-        let bytes = packed(CF_UNICODETEXT, 2 * PASTE_LIMIT + 32)?;
+        let bytes = packed(CF_UNICODETEXT, 2 * TEXT_LIMIT + 32)?;
         drop(guard);
         let units = bytes
             .as_chunks::<2>()
@@ -137,6 +137,9 @@ pub(super) fn read(req: Request, shortcut: bool) -> io::Result<Content> {
                 .collect::<Result<_, _>>()
                 .map_err(|_| invalid("Invalid clipboard text"))?,
         ));
+    }
+    if req.mode == Mode::Text {
+        return Err(no_text());
     }
     if !has_image() {
         return Err(no_image());

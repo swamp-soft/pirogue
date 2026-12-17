@@ -42,7 +42,7 @@ struct Tab {
     pointer: Pointer,
     clipboard: paste::Flow,
     error: Option<String>,
-    review: Option<String>,
+    review: Option<paste::Review>,
     draft: Option<String>,
     ime: String,
     focus: bool,
@@ -69,8 +69,9 @@ impl Tab {
             active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
         self.focus(focused);
         self.poll_paste(ui.ctx(), focused);
-        self.program_copy(ui.ctx());
+        self.program_clipboard(ui.ctx());
         self.clipboard.show(ui, p);
+        self.read_prompt(ui, p);
         let mut rect = ui.available_rect_before_wrap();
         if let Some(error) = self.error.clone() {
             ui.horizontal(|ui| {
@@ -807,8 +808,11 @@ impl Tabs {
         for path in paths {
             match input::path_word(tab.profile, path) {
                 Ok(word) => {
-                    if words.len() + word.len() + 1 > input::PASTE_LIMIT {
-                        tab.error = Some("Dropped paths exceed 1 MiB".into());
+                    if words.len() + word.len() + 1 > input::TEXT_LIMIT {
+                        tab.error = Some(format!(
+                            "Dropped paths exceed {} MiB",
+                            input::TEXT_LIMIT >> 20
+                        ));
                         return;
                     }
                     words.push_str(&word);
@@ -829,27 +833,23 @@ impl Tabs {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.review.is_some()) else {
             return;
         };
-        let Some(text) = &tab.review else { return };
+        let Some(review) = &tab.review else { return };
         let mut yes = false;
         let mut no = false;
         let res = egui::Modal::new("review-paste".into()).show(ctx, |ui| {
             ui.set_width(448.);
             w::title(ui, p, "Review paste");
-            ui.label(format!(
-                "{} bytes into {}. Newlines can run commands immediately.",
-                text.len(),
-                tab.title()
-            ));
+            ui.label(review.summary(&tab.title()));
             egui::ScrollArea::both().max_height(162.).show(ui, |ui| {
-                ui.monospace(text.replace('\t', "→   ").replace('\n', "↵\n"));
+                ui.monospace(review.preview.as_str());
             });
             ui.horizontal(|ui| {
                 no = w::action(ui, p, Icon::Close, "Cancel", Tone::Normal).clicked();
                 yes = w::action(ui, p, Icon::Paste, "Paste into terminal", Tone::Primary).clicked();
             });
         });
-        if yes && let Some(s) = tab.review.take() {
-            tab.send_paste(&s);
+        if yes && let Some(review) = tab.review.take() {
+            tab.send_paste(review.paste);
         }
         if no || res.should_close() {
             tab.review = None;

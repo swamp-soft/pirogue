@@ -82,62 +82,165 @@ impl<'a> Harness<'a> {
     }
 }
 
+/// Run `script` in `/bin/sh` with raw input, so the program sees each byte as it arrives.
+#[cfg(unix)]
+fn raw_program<'a>(root: &'a Path, script: &str) -> Harness<'a> {
+    let script = format!("stty raw -echo; {script}; sleep 30");
+    Harness::program(root, Path::new("/bin/sh"), vec!["-c".into(), script])
+}
+
+/// Text copied to the clipboard by every frame until the status bar reports a clipboard event.
+#[cfg(unix)]
+fn clipboard_outcome(h: &mut Harness<'_>, mut copied: Vec<String>) -> (Vec<String>, String) {
+    let start = Instant::now();
+    loop {
+        let out = h.frame(vec![], vec![]);
+        copied.extend(
+            out.platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                }),
+        );
+        let status = h.tabs.status(true);
+        if ["copied", "Blocked", "Sent", "Denied"]
+            .iter()
+            .any(|w| status.contains(w))
+        {
+            return (copied, status);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no clipboard event"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A program's clipboard write (OSC 52) reaches the clipboard only after a click the program
-/// received. The program here waits for the click's report before it writes.
+/// captured. The program here waits for the click's report before it writes.
 #[cfg(unix)]
 #[test]
 fn program_copies_need_a_click_the_program_received() {
+    const WRITE: &str = "printf '\\033]52;c;aGk=\\007'";
     for click in [true, false] {
-        let script = format!(
-            "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; {}printf '\\033]52;c;aGk=\\007'; sleep 30",
-            if click {
-                "dd bs=1 count=1 >/dev/null 2>&1; "
-            } else {
-                ""
-            }
-        );
         let dir = tempfile::tempdir().unwrap();
-        let mut h = Harness::program(dir.path(), Path::new("/bin/sh"), vec!["-c".into(), script]);
+        let wait = if click {
+            "dd bs=1 count=1 >/dev/null 2>&1; "
+        } else {
+            ""
+        };
+        let script = format!("printf '\\033[?1000h\\033[?1006h'; {wait}{WRITE}");
+        let mut h = raw_program(dir.path(), &script);
         h.wait("mouse capture", |t| {
             t.display.mode.contains(TermMode::MOUSE_REPORT_CLICK)
         });
         let mut copied = Vec::new();
-        let mut keep = |out: FullOutput| {
-            copied.extend(
-                out.platform_output
-                    .commands
-                    .into_iter()
-                    .filter_map(|c| match c {
-                        OutputCommand::CopyText(s) => Some(s),
-                        _ => None,
-                    }),
-            )
-        };
         if click {
             let at = pos2(500., 300.);
-            keep(h.send(Event::PointerMoved(at)));
-            keep(h.send(button(at, true)));
-            keep(h.send(button(at, false)));
-        }
-        let start = Instant::now();
-        let status = loop {
-            keep(h.frame(vec![], vec![]));
-            let status = h.tabs.status(true);
-            if status.contains("copied") || status.contains("Blocked") {
-                break status;
+            for event in [Event::PointerMoved(at), button(at, true), button(at, false)] {
+                let out = h.send(event);
+                copied.extend(
+                    out.platform_output
+                        .commands
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            OutputCommand::CopyText(s) => Some(s),
+                            _ => None,
+                        }),
+                );
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "no clipboard write seen"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        }
+        let (copied, status) = clipboard_outcome(&mut h, copied);
         if click {
             assert_eq!(copied, ["hi"], "{status}");
             assert_eq!(status, "The program copied 2 characters");
         } else {
             assert!(copied.is_empty(), "{copied:?}");
             assert!(status.starts_with("Blocked a clipboard write"), "{status}");
+        }
+    }
+}
+
+/// A key press counts only while the program fills the screen, as Claude Code does. At a plain
+/// prompt the same key press, such as Enter after `cat`, can't let output replace the clipboard.
+#[cfg(unix)]
+#[test]
+fn a_key_press_counts_only_in_a_full_screen_program() {
+    for full_screen in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let screen = if full_screen {
+            "printf '\\033[?1049h'; "
+        } else {
+            ""
+        };
+        let script = format!(
+            "{screen}printf ready; dd bs=1 count=1 >/dev/null 2>&1; printf '\\033]52;c;aGk=\\007'"
+        );
+        let mut h = raw_program(dir.path(), &script);
+        h.wait("ready", |t| t.display.text().contains("ready"));
+        assert_eq!(
+            h.tabs.tabs[0]
+                .term
+                .display
+                .mode
+                .contains(TermMode::ALT_SCREEN),
+            full_screen
+        );
+        let out = h.send(Event::Text("x".into()));
+        assert!(out.platform_output.commands.is_empty());
+        let (copied, status) = clipboard_outcome(&mut h, vec![]);
+        if full_screen {
+            assert_eq!(copied, ["hi"], "{status}");
+        } else {
+            assert!(copied.is_empty(), "{copied:?}");
+            assert!(status.starts_with("Blocked a clipboard write"), "{status}");
+        }
+    }
+}
+
+/// A clipboard read waits for the user. Allowing it answers with the clipboard text and denying
+/// it answers empty. The program prints what it received with ESC and BEL made visible.
+#[cfg(unix)]
+#[test]
+fn a_clipboard_read_is_answered_only_as_the_user_decides() {
+    for allow in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = if allow { 12 } else { 8 };
+        let script = format!(
+            "printf '\\033]52;c;?\\007'; dd bs=1 count={reply} 2>/dev/null | tr '\\033\\007' EB"
+        );
+        let mut h = raw_program(dir.path(), &script);
+        h.tabs.tabs[0].clipboard.source = super::paste::Source(|_| Ok("hi".into()));
+        let start = Instant::now();
+        while !h.tabs.tabs[0].read_pending() {
+            h.frame(vec![], vec![]);
+            assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Nothing is sent before the user answers.
+        assert!(!h.tabs.tabs[0].term.display.text().contains("E]52"));
+        let ctx = h.ctx.clone();
+        if allow {
+            h.tabs.tabs[0].allow_read(&ctx);
+        } else {
+            h.tabs.tabs[0].deny_read();
+        }
+        let (copied, status) = clipboard_outcome(&mut h, vec![]);
+        assert!(copied.is_empty());
+        let expected = if allow { "E]52;c;aGk=B" } else { "E]52;c;B" };
+        h.wait("the program's answer", |t| {
+            t.display.text().contains(expected)
+        });
+        if allow {
+            assert_eq!(
+                status,
+                "Sent 2 characters from the clipboard to the program"
+            );
+        } else {
+            assert_eq!(status, "Denied the program's clipboard read");
         }
     }
 }
@@ -221,7 +324,9 @@ fn desktop_pty_interactions() {
     h.wait("resize", |t| t.size().cols < 70 && t.size().rows < 22);
     h.send(Event::Paste("echo draft\nsecond".into()));
     let tab = &mut h.tabs.tabs[0];
-    assert_eq!(tab.review.take().as_deref(), Some("echo draft\nsecond"));
+    let review = tab.review.take().unwrap();
+    assert_eq!(review.paste.text(), "echo draft\nsecond");
+    assert_eq!(review.preview, "echo draft↵\nsecond");
     assert!(!tab.term.display.text().contains("draft"));
     tab.monitor = Some(Monitor::Agents);
     h.send(Event::Paste("blocked".into()));

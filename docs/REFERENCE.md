@@ -143,9 +143,13 @@ Drag a file to a shell to insert its path without pressing Enter. Drop a file on
 workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
 
 An app that captures the mouse can select text itself. Claude Code's full-screen view
-copies its selection when you finish a drag, also over SSH. Pirogue accepts that clipboard
-write only within three seconds of a click or drag the app received, and the status bar
-shows each write it accepts or blocks. Otherwise, hold Shift to select with Pirogue.
+copies its selection when you finish a drag, also over SSH, and `/copy` works there too.
+Pirogue accepts a program's clipboard write only within three seconds of input the program
+received: a click or drag it captured, or a key press while it fills the screen. A program
+that asks to read the clipboard waits for you to choose **Allow once** or **Deny** in its
+tab. The status bar reports each write and read. Otherwise, hold Shift to select with
+Pirogue. Pastes, clipboard writes and reads are limited to 64 MiB each. The paste review
+shows the first 200 lines.
 Pirogue starts with Bayou. For seven shared presets, OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 
 ### Pasting a screenshot

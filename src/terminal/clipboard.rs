@@ -1,5 +1,6 @@
-//! Local clipboard images. No OSC access, implicit file opening, uploads or
-//! command submission. Only an explicit paste gesture may call `prepare`.
+//! Local clipboard images. No implicit file opening, uploads or command
+//! submission. Only an explicit paste gesture may call `prepare`, and only a
+//! program's clipboard read the user allowed may call `read_text`.
 use super::{
     Profile, input,
     recipient::{self, Client},
@@ -117,6 +118,26 @@ fn no_image() -> io::Error {
     invalid("No clipboard image. Copy a screenshot and paste again.")
 }
 
+fn no_text() -> io::Error {
+    invalid("The clipboard has no text")
+}
+
+/// Clipboard text for a program's read request that the user allowed. Run it off the UI thread.
+pub fn read_text(ctl: &Control) -> io::Result<String> {
+    ctl.check()?;
+    let Content::Text(text) = platform::read(Request::new(Mode::Text), false)? else {
+        return Err(no_text());
+    };
+    ctl.check()?;
+    if text.len() > input::TEXT_LIMIT {
+        return Err(invalid(format!(
+            "Clipboard text is over {} MiB",
+            input::TEXT_LIMIT >> 20
+        )));
+    }
+    Ok(text)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Toolbar, middle button and menu. Prefer text on mixed clipboards.
@@ -130,6 +151,8 @@ pub enum Mode {
     /// Explicit pass-through for a shell wrapper or remote terminal.
     CtrlV,
     AltV,
+    /// Text only, for a program's clipboard read. An image is never decoded.
+    Text,
 }
 
 pub enum Paste {
