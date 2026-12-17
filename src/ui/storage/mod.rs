@@ -1,6 +1,6 @@
 mod index;
 mod map;
-mod review;
+pub(super) mod review;
 mod table;
 
 use super::{

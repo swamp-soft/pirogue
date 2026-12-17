@@ -136,10 +136,17 @@ alive after a forced termination or protect sessions in other applications.
 | Shift+Page Up / Page Down | Scroll one page |
 | Ctrl+plus / minus / 0 | Increase, decrease or reset terminal text size |
 | Ctrl+L / Ctrl+R in Files | Edit the folder path or refresh |
+| Click / double-click or Enter in Files | Select an entry / open it. A folder's chevron also opens it |
+| Ctrl+click / Shift+click / Ctrl+A in Files | Add or remove one entry, select a range, select every shown entry. Shift+arrows extend; Home, End and Page Up / Down move |
+| Delete in Files | Review moving the selected files to the Recycle Bin or Trash. Folders and links are listed as skipped |
 | F11 in a preview | Toggle the file list |
 
 The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback per tab.
-Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
+Files keeps a selection by name, so sorting, filtering or showing hidden entries keeps the
+same files selected; entries a filter hides are dropped from it. Delete or **Move to Recycle
+Bin…** opens the same review as Storage: each file's identity is checked again, the list and
+destination are shown, and nothing moves until **Move files**. Folders cannot be moved from
+Files yet. Drag a file to a shell to insert its path without pressing Enter. Drop a file on another
 workspace to inspect it. You can also drag a file from the browser to the Terminal tab.
 
 An app that captures the mouse can select text itself. Claude Code's full-screen view

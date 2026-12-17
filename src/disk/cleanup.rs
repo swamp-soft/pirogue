@@ -269,9 +269,89 @@ impl Scan {
                 Err(e) => plan.rejected.push(format!("{} — {e}", label(&item.path))),
             }
         }
-        plan.items.sort_by(|a, b| a.path.cmp(&b.path));
+        plan.seal();
+        Ok(plan)
+    }
+}
+
+/// Plan files a person picked in a folder listing. The same rules as a plan from a scan apply:
+/// 1–512 absolute, regular, singly linked files outside protected locations. Each file's identity
+/// is captured here and checked again immediately before it is moved. Folders and links are
+/// listed as skipped, never expanded or followed.
+pub fn plan_files(paths: &[PathBuf], ctl: &Control) -> io::Result<Plan> {
+    if paths.is_empty() || paths.len() > MAX_FILES {
+        return Err(invalid(format!(
+            "Choose 1–{MAX_FILES} individual files to review"
+        )));
+    }
+    let parent = paths[0]
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| invalid("Choose files inside a folder"))?;
+    // Plan the folder's real path so the identity recheck compares like with like, and the
+    // review shows where the files actually are when the folder was reached through a link.
+    let folder = &crate::files::directory(parent)?;
+    let (volume, _) = native::root(folder)?;
+    let mut plan = Plan {
+        items: Vec::new(),
+        rejected: Vec::new(),
+        allocated: 0,
+        logical: 0,
+        #[cfg(windows)]
+        recycle_blocked: platform::recycle_blocked(folder),
+        #[cfg(windows)]
+        recovery_blocked: recovery::blocked(volume),
+        token: String::new(),
+    };
+    let mut seen = HashSet::with_capacity(paths.len());
+    for picked in paths {
+        ctl.check()?;
+        if !seen.insert(picked) {
+            continue;
+        }
+        let path = &match picked.file_name() {
+            Some(name) if picked.parent() == Some(parent) => folder.join(name),
+            _ => {
+                plan.rejected
+                    .push(format!("{} — not in the reviewed folder", label(picked)));
+                continue;
+            }
+        };
+        let item = regular(path).and_then(|f| native::file_info(&f)).and_then(
+            |(file_volume, stamp, _)| {
+                if file_volume != volume {
+                    return Err(invalid("on another drive than its folder"));
+                }
+                let item = Item {
+                    path: path.clone(),
+                    logical: stamp.logical,
+                    allocated: stamp.allocated,
+                    modified_unix: stamp.modified_ns.div_euclid(1_000_000_000),
+                    stamp,
+                    volume,
+                };
+                item.verify().map(|_| item)
+            },
+        );
+        match item {
+            Ok(item) => {
+                plan.logical = plan.logical.saturating_add(item.logical);
+                plan.allocated = plan.allocated.saturating_add(item.allocated);
+                plan.items.push(item);
+            }
+            Err(e) => plan.rejected.push(format!("{} — {e}", label(path))),
+        }
+    }
+    plan.seal();
+    Ok(plan)
+}
+
+impl Plan {
+    /// Order the items and derive the confirmation code from every identity in the plan.
+    fn seal(&mut self) {
+        self.items.sort_by(|a, b| a.path.cmp(&b.path));
         let mut hash = blake3::Hasher::new();
-        for item in &plan.items {
+        for item in &self.items {
             hash.update(item.path.as_os_str().as_encoded_bytes());
             hash.update(&[0]);
             hash.update(&item.volume.to_le_bytes());
@@ -282,8 +362,7 @@ impl Scan {
             #[cfg(unix)]
             hash.update(&item.stamp.id.to_le_bytes());
         }
-        plan.token = format!("TRASH {}", &hash.finalize().to_hex()[..10]);
-        Ok(plan)
+        self.token = format!("TRASH {}", &hash.finalize().to_hex()[..10]);
     }
 }
 
@@ -312,5 +391,33 @@ mod tests {
         assert_eq!(result.moved, 0);
         assert_eq!(result.errors.len(), 1);
         assert_eq!(fs::read(path).unwrap(), b"modified contents");
+    }
+
+    #[test]
+    fn a_path_plan_takes_only_regular_files_and_rechecks_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The path as a person or a listing names it, which need not be canonical.
+        let root = tmp.path();
+        let file = root.join("fixture.txt");
+        let folder = root.join("folder");
+        fs::write(&file, b"sample").unwrap();
+        fs::create_dir(&folder).unwrap();
+        let ctl = Control::default();
+        let plan = plan_files(&[file.clone(), folder, file.clone()], &ctl).unwrap();
+        assert_eq!(plan.items.len(), 1, "{:?}", plan.rejected);
+        assert_eq!(plan.items[0].path, file.canonicalize().unwrap());
+        assert_eq!(plan.rejected.len(), 1);
+        assert!(
+            plan.rejected[0].contains("regular file"),
+            "{:?}",
+            plan.rejected
+        );
+        assert!(plan.token.starts_with("TRASH "));
+        let token = plan.token.clone();
+        fs::write(&file, b"modified contents").unwrap();
+        let result = plan.recycle(&token).unwrap();
+        assert_eq!(result.moved, 0);
+        assert_eq!(fs::read(file).unwrap(), b"modified contents");
+        assert!(plan_files(&[], &ctl).is_err());
     }
 }

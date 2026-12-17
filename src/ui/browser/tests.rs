@@ -1,0 +1,197 @@
+//! Drive the real Files page with egui input. Nothing here confirms a move.
+use super::*;
+use crate::ui::style::{self, Theme};
+use egui::{Context, Event, PointerButton, Pos2, RawInput, Shape};
+
+struct Harness {
+    ctx: Context,
+    files: Browser,
+    frame: u32,
+    labels: Vec<(String, Pos2)>,
+    intent: Option<Intent>,
+}
+
+impl Harness {
+    fn new(dir: &Path) -> Self {
+        let ctx = Context::default();
+        style::fonts(&ctx);
+        Theme::BAYOU.apply(&ctx);
+        let mut files = Browser::default();
+        files.open(dir);
+        let mut h = Self {
+            ctx,
+            files,
+            frame: 0,
+            labels: vec![],
+            intent: None,
+        };
+        h.until("the listing", |f| !f.rows.is_empty() && f.ready());
+        h
+    }
+    fn draw(&mut self, events: Vec<Event>) {
+        self.draw_with(events, Modifiers::NONE);
+    }
+    fn draw_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+        self.frame += 1;
+        self.files.poll(&self.ctx);
+        let (files, intent) = (&mut self.files, &mut self.intent);
+        let out = self.ctx.run(
+            RawInput {
+                time: Some(f64::from(self.frame) / 60.),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200., 800.))),
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| files.show(ui, Theme::BAYOU.paint(), intent, true));
+            },
+        );
+        self.labels = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect();
+    }
+    fn click(&mut self, label: &str, modifiers: Modifiers, double: bool) {
+        let pos = self
+            .labels
+            .iter()
+            .find_map(|(l, pos)| (l == label).then_some(*pos))
+            .unwrap_or_else(|| panic!("no row {label}"));
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        self.draw_with(vec![Event::PointerMoved(pos)], modifiers);
+        for _ in 0..if double { 2 } else { 1 } {
+            self.draw_with(vec![button(true)], modifiers);
+            self.draw_with(vec![button(false)], modifiers);
+        }
+        self.frame += 60;
+        self.draw(vec![]);
+    }
+    fn until(&mut self, what: &str, done: impl Fn(&Browser) -> bool) {
+        let start = Instant::now();
+        while !done(&self.files) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            self.draw(vec![]);
+        }
+    }
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.draw_with(
+            vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        );
+        self.draw(vec![]);
+    }
+}
+
+#[test]
+fn keys_select_rows_and_delete_reviews_only_the_picked_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Browse the folder by the name a person would type, not its canonical form.
+    let dir = tmp.path().to_path_buf();
+    fs_write(&dir.join("a-first.txt"));
+    fs_write(&dir.join("b-second.txt"));
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    let mut h = Harness::new(&dir);
+    // Folders sort first: folder, a-first.txt, b-second.txt.
+    assert_eq!(h.files.rows.len(), 3);
+
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.files.last_row, Some(1));
+    assert!(h.files.selection.contains(OsStr::new("a-first.txt")));
+    assert_eq!(h.files.selection.len(), 1);
+    // Enter would open; selecting never does.
+    assert!(h.files.viewer.is_none());
+
+    h.key(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(h.files.selection.len(), 2, "Shift+Up extends to the folder");
+    h.key(Key::End, Modifiers::NONE);
+    assert_eq!(h.files.selection.len(), 1);
+    h.key(Key::A, Modifiers::COMMAND);
+    assert_eq!(h.files.selection.len(), 3);
+
+    // A re-sort keeps the same entries selected.
+    h.files.filter.reverse = !h.files.filter.reverse;
+    h.files.filter();
+    h.until("the re-sort", |f| f.sorting.is_none());
+    assert_eq!(h.files.selection.len(), 3);
+
+    h.key(Key::Delete, Modifiers::NONE);
+    h.until("the review", |f| f.review.planned().is_some());
+    let plan = h.files.review.planned().unwrap();
+    let mut planned: Vec<_> = plan.items().iter().map(|i| i.path.clone()).collect();
+    planned.sort();
+    let real = dir.canonicalize().unwrap();
+    assert_eq!(
+        planned,
+        [real.join("a-first.txt"), real.join("b-second.txt")]
+    );
+    assert_eq!(plan.rejected.len(), 1);
+    assert!(plan.rejected[0].contains("folders can't be moved from Files yet"));
+    // The review owns the keyboard: Delete again starts nothing new.
+    assert!(h.files.review.active());
+    assert!(dir.join("a-first.txt").exists() && dir.join("b-second.txt").exists());
+}
+
+#[test]
+fn delete_on_a_folder_alone_explains_instead_of_reviewing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir(dir.join("only-folder")).unwrap();
+    let mut h = Harness::new(&dir);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::Delete, Modifiers::NONE);
+    assert!(!h.files.review.active());
+    assert!(
+        h.files
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Folders can't be moved from Files yet"))
+    );
+}
+
+#[test]
+fn a_click_selects_modifiers_add_and_a_double_click_opens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        fs_write(&dir.join(name));
+    }
+    let mut h = Harness::new(&dir);
+    h.click("one.txt", Modifiers::NONE, false);
+    assert!(h.intent.is_none(), "a click never opens");
+    assert!(h.files.selection.contains(OsStr::new("one.txt")));
+    h.click("two.txt", Modifiers::COMMAND, false);
+    assert_eq!(h.files.selection.len(), 2);
+    h.click("one.txt", Modifiers::COMMAND, false);
+    assert!(!h.files.selection.contains(OsStr::new("one.txt")));
+    // Name order is one, three, two; the anchor is now one.
+    h.click("two.txt", Modifiers::SHIFT, false);
+    assert_eq!(h.files.selection.len(), 3);
+    h.click("three.txt", Modifiers::NONE, true);
+    assert!(matches!(&h.intent, Some(Intent::Open(p, None)) if p == &dir.join("three.txt")));
+}
+
+fn fs_write(path: &Path) {
+    std::fs::write(path, b"fixture").unwrap();
+}
