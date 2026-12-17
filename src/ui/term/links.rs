@@ -26,7 +26,7 @@ pub(super) struct Links {
 }
 
 impl Links {
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.key = None;
         self.job = None;
         self.found = None;
@@ -103,7 +103,7 @@ impl Tab {
         let y = rect.top() + (*row as f32 + 1.) * cell.y - 1.5;
         let x = |col: usize| rect.left() + col as f32 * cell.x;
         painter.hline(x(c.start)..=x(c.end), y, Stroke::new(1_f32, color));
-        let held = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+        let held = ui.input(|i| opens(&i.modifiers));
         if held {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -120,6 +120,15 @@ impl Tab {
             "{key}+click to open this {what} in Files\n{}{line}",
             label(&target.path)
         ));
+    }
+}
+
+/// Cmd+click on a Mac, where Ctrl+click is a secondary click; Ctrl+click elsewhere.
+pub(super) fn opens(m: &egui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.mac_cmd
+    } else {
+        m.ctrl
     }
 }
 

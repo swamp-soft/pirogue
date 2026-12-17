@@ -121,9 +121,10 @@ alive after a forced termination or protect sessions in other applications.
 File paths in any program's output, including agent tool lines such as
 `Update(src\main.rs)`, are underlined on hover when they exist. Relative paths
 are resolved against the folder of the program the tab is running (an agent or
-the shell), then the tab's starting folder. Ctrl+click opens files in the Files
-viewer and folders in Files. Links never run anything; network paths, URLs and
-links to files are ignored.
+the shell), then the tab's starting folder. On a Mac, they resolve against the
+tab's starting folder only. Ctrl+click (Cmd+click on a Mac) opens files in the
+Files viewer and folders in Files. Links never run anything; network paths, URLs
+and links to files are ignored.
 
 | Shortcut | Action |
 | --- | --- |

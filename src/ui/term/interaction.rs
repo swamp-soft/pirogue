@@ -188,6 +188,8 @@ impl Tab {
             )
         };
         if !s.enabled {
+            // A dialog covers the tab: no underline or tooltip from before it opened.
+            self.links.clear();
             return;
         }
         let over = ui
@@ -222,7 +224,7 @@ impl Tab {
                     // before any selection or report to a program that reads the mouse.
                     if *pressed
                         && button == 0
-                        && (modifiers.ctrl || modifiers.mac_cmd)
+                        && super::links::opens(modifiers)
                         && let Some(target) = self.links.at(y, x).cloned()
                     {
                         self.links.open = Some(target);

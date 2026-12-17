@@ -123,6 +123,7 @@ pub fn working_dirs(root: Option<u32>) -> Vec<std::path::PathBuf> {
 /// Read a process's current folder from its PEB (x64 layout, stable since Vista).
 #[cfg(all(windows, target_pointer_width = "64"))]
 fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
     use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
     use windows::Win32::{
         Foundation::CloseHandle,
@@ -164,10 +165,11 @@ fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
                 return None;
             }
             let mut word = [0u8; 8];
-            read(basic[1] + 0x20, &mut word).then_some(())?;
+            // The PEB is the program's own memory, so its pointers are untrusted numbers.
+            read(basic[1].checked_add(0x20)?, &mut word).then_some(())?;
             let params = usize::from_ne_bytes(word);
             let mut text = [0u8; 16];
-            (params != 0 && read(params + 0x38, &mut text)).then_some(())?;
+            (params != 0 && read(params.checked_add(0x38)?, &mut text)).then_some(())?;
             let len = usize::from(u16::from_ne_bytes([text[0], text[1]]));
             let buffer = usize::from_ne_bytes(text[8..16].try_into().ok()?);
             if len == 0 || len % 2 != 0 || buffer == 0 {
@@ -181,8 +183,9 @@ fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
                 .iter()
                 .map(|c| u16::from_ne_bytes(*c))
                 .collect();
-            let path = std::path::PathBuf::from(String::from_utf16(&wide).ok()?);
-            path.is_absolute().then_some(path)
+            let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide));
+            // A share as the working folder would send every hover to the network.
+            (path.is_absolute() && super::links::local(&path)).then_some(path)
         })();
         let _ = CloseHandle(handle);
         path

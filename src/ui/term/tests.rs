@@ -471,8 +471,9 @@ fn desktop_pty_moves_the_live_session_and_rejects_a_busy_target() {
     });
 }
 
-/// Ctrl+click on a path in program output opens it, resolved against the
-/// shell's current folder (read from the process), not just the tab's start.
+/// Ctrl+click (Cmd+click on a Mac) on a path in program output opens it, resolved against
+/// the shell's current folder (read from the process), not just the tab's start. A Mac
+/// reads no other process's folder, so there paths resolve against the tab's own.
 #[test]
 #[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
 fn desktop_pty_links() {
@@ -481,17 +482,36 @@ fn desktop_pty_links() {
     std::fs::write(dir.path().join("renders/hull.md"), "# hull").unwrap();
     std::fs::create_dir_all(dir.path().join("sub")).unwrap();
     std::fs::write(dir.path().join("sub/inner.md"), "# inner").unwrap();
+    let follows_shell = cfg!(any(
+        all(windows, target_pointer_width = "64"),
+        target_os = "linux"
+    ));
+    let (command, inner_word) = if follows_shell {
+        (
+            "cd sub && echo Update(../renders/hull.md:7) inner.md plain",
+            "inner.md",
+        )
+    } else {
+        (
+            "echo Update(renders/hull.md:7) sub/inner.md plain",
+            "sub/inner.md",
+        )
+    };
+    let opener = Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        command: true,
+        ..Modifiers::NONE
+    };
     let mut h = Harness::new(dir.path());
     h.wait("prompt", |t| t.display.text().contains(" >"));
-    h.send(Event::Paste(
-        "cd sub && echo Update(../renders/hull.md:7) inner.md plain".into(),
-    ));
+    h.send(Event::Paste(command.into()));
     h.send(enter());
     let out = h.wait("echo", |t| {
         t.display
             .text()
             .lines()
-            .any(|s| s.trim().starts_with("Update(../renders/hull.md:7)"))
+            .any(|s| s.trim().starts_with("Update(") && s.contains("hull.md:7)"))
     });
     let ime = out.platform_output.ime.unwrap();
     let (top, cell) = (ime.rect.min, ime.cursor_rect.size());
@@ -522,7 +542,7 @@ fn desktop_pty_links() {
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: Modifiers::CTRL,
+                modifiers: opener,
             });
         }
         h.tabs.take_open()
@@ -553,14 +573,14 @@ fn desktop_pty_links() {
     );
     assert_eq!((hull.line, hull.folder), (Some(7), false));
     // inner.md exists only in `sub`, where the shell is now; the tab started in `dir`.
-    let inner = ctrl_click(&mut h, at("inner.md")).expect("bare name in the shell's folder");
+    let inner = ctrl_click(&mut h, at(inner_word)).expect("bare name in the shell's folder");
     assert_eq!(
         inner.path,
         std::fs::canonicalize(dir.path().join("sub/inner.md")).unwrap()
     );
     assert_eq!(ctrl_click(&mut h, at("plain")), None);
     // A plain click on a link selects text as before and opens nothing.
-    let pos = at("inner.md");
+    let pos = at(inner_word);
     h.send(Event::PointerMoved(pos));
     h.send(button(pos, true));
     h.send(button(pos, false));

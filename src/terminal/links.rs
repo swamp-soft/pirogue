@@ -164,7 +164,7 @@ fn plausible(text: &str) -> bool {
         return false;
     }
     // URLs and network paths are not files on this machine.
-    if text.contains("://") || text.starts_with("\\\\") || text.starts_with("//") {
+    if text.contains("://") || doubled(text) {
         return false;
     }
     if text.contains('/') || text.contains('\\') {
@@ -177,6 +177,34 @@ fn plausible(text: &str) -> bool {
             && ext.chars().all(|c| c.is_ascii_alphanumeric())
             && ext.chars().any(|c| c.is_ascii_alphabetic())
     })
+}
+
+/// Two leading separators in any mix (`\\\\`, `//`, `/\\`, `\\/`) name a network share or a
+/// device on Windows, whichever way the slashes lean.
+fn doubled(text: &str) -> bool {
+    let mut c = text.chars();
+    matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
+}
+
+/// Whether a path stays on this machine's drives. On Windows a share, device or
+/// `\\?\` form other than a drive letter is refused before any disk access, so a
+/// hover can never reach the network.
+pub(crate) fn local(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        match path.components().next() {
+            Some(Component::Prefix(p)) => {
+                matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            _ => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 fn file_uri(uri: &str) -> Option<String> {
@@ -220,7 +248,9 @@ fn percent_decode(s: &str) -> Option<String> {
 /// links to files stay excluded from preview, as in Files.
 pub fn resolve(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate, Target)> {
     for c in candidates {
-        let named = expand(&c.text)?;
+        let Some(named) = expand(&c.text) else {
+            continue;
+        };
         let tries: Vec<PathBuf> = if named.is_absolute() {
             vec![named]
         } else if relative_ok(&named) {
@@ -237,15 +267,21 @@ pub fn resolve(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate
     None
 }
 
+/// `./x` and `~/x` with what follows still relative, so neither prefix can hide a share
+/// (`./\\\\server`), a root (`.//etc`) or a drive (`~/C:\\x`).
 fn expand(text: &str) -> Option<PathBuf> {
-    let text = text
-        .strip_prefix("./")
-        .or_else(|| text.strip_prefix(".\\"))
-        .unwrap_or(text);
-    if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
-        return crate::files::home().map(|h| h.join(rest));
+    let dot = text.strip_prefix("./").or_else(|| text.strip_prefix(".\\"));
+    let home = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\"));
+    match (dot, home) {
+        (Some(rest), _) => relative_rest(rest).then(|| PathBuf::from(rest)),
+        (_, Some(rest)) if relative_rest(rest) => crate::files::home().map(|h| h.join(rest)),
+        (_, Some(_)) => None,
+        _ => Some(PathBuf::from(text)),
     }
-    Some(PathBuf::from(text))
+}
+
+fn relative_rest(rest: &str) -> bool {
+    !rest.starts_with(['/', '\\']) && relative_ok(Path::new(rest))
 }
 
 /// `C:name` is relative to another drive's current folder; never guess it.
@@ -257,9 +293,25 @@ fn relative_ok(path: &Path) -> bool {
 }
 
 fn check(path: &Path, line: Option<u64>) -> Option<Target> {
+    if !local(path) {
+        return None;
+    }
     let meta = fs::symlink_metadata(path).ok()?;
     let linked = meta.file_type().is_symlink() || crate::files::is_link(&meta);
+    // Only a link to a folder opens. On Windows the link itself says whether it is one and
+    // where it points, so a link to a file or off this machine is never followed.
+    #[cfg(windows)]
+    if linked {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        if meta.file_attributes() & DIRECTORY == 0 || !local(&fs::read_link(path).ok()?) {
+            return None;
+        }
+    }
     let real = fs::canonicalize(path).ok()?;
+    if !local(&real) {
+        return None;
+    }
     let target = fs::metadata(&real).ok()?;
     if target.is_dir() {
         return Some(Target {
@@ -360,6 +412,99 @@ mod tests {
                 &[b.path().to_owned()]
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn network_paths_never_pass_whichever_way_the_slashes_lean() {
+        for text in [
+            r"\\server\share\x.md",
+            "//server/share/x.md",
+            r"/\server\share\x.md",
+            r"\/server/share/x.md",
+            r"/\.\pipe\x.md",
+        ] {
+            assert!(!plausible(text), "{text}");
+            let line = format!("Read({text})");
+            assert!(texts(&line, 7).is_empty(), "{text}");
+        }
+        // `./` and `~/` must leave a relative path, never a share, root or drive.
+        for text in [
+            r".\\\server\share\x.md",
+            r"./\\server\share\x.md",
+            ".///server/share/x.md",
+            ".//etc/x.md",
+            r"./\x.md",
+            r"~/\\server\share\x.md",
+            "~///server/share/x.md",
+            "~//etc/x.md",
+            r"~\C:\x.md",
+        ] {
+            assert_eq!(expand(text), None, "{text}");
+        }
+        assert_eq!(
+            expand("./docs/plan.md"),
+            Some(PathBuf::from("docs/plan.md"))
+        );
+        assert_eq!(expand("docs/plan.md"), Some(PathBuf::from("docs/plan.md")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_drive_paths_are_local_on_windows() {
+        for path in [
+            r"\\server\share\x.md",
+            r"/\server\share\x.md",
+            r"\\?\UNC\server\share\x.md",
+            r"\\.\pipe\x",
+            r"\\?\Volume{0}\x",
+        ] {
+            assert!(!local(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\x.md", r"\\?\C:\x.md", r"docs\x.md", r"\x.md"] {
+            assert!(local(Path::new(path)), "{path}");
+        }
+        // A share never reaches the disk checks, as given or as a base.
+        let c = Candidate {
+            start: 0,
+            end: 1,
+            text: "x.md".into(),
+            line: None,
+        };
+        assert!(check(Path::new(r"\\server\share\x.md"), None).is_none());
+        assert!(resolve(&[c], &[PathBuf::from(r"\\server\share")]).is_none());
+    }
+
+    #[test]
+    fn a_link_to_a_file_never_opens_but_a_link_to_a_folder_does() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("real.md"), "# real").unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink("real.md", dir.path().join("link.md")).is_ok()
+            && std::os::unix::fs::symlink("docs", dir.path().join("docs-link")).is_ok();
+        // Windows needs Developer Mode or elevation to create symbolic links.
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(
+            dir.path().join("real.md"),
+            dir.path().join("link.md"),
+        )
+        .is_ok()
+            && std::os::windows::fs::symlink_dir(
+                dir.path().join("docs"),
+                dir.path().join("docs-link"),
+            )
+            .is_ok();
+        if !made {
+            return;
+        }
+        let base = [dir.path().to_owned()];
+        assert!(resolve(&candidates(&row("open link.md"), 7), &base).is_none());
+        let folder = resolve(&candidates(&row("cd docs-link/"), 5), &base).unwrap();
+        assert!(folder.1.folder);
+        assert_eq!(
+            folder.1.path,
+            fs::canonicalize(dir.path().join("docs")).unwrap()
         );
     }
 
