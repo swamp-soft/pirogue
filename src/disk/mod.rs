@@ -55,7 +55,7 @@ struct Record {
     may_link: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Node {
     name: OsString,
     stamp: Stamp,
@@ -88,7 +88,7 @@ impl Node {
     }
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Debug, Clone, Serialize)]
 pub struct Stats {
     pub directories: u64,
     pub unique_files: u64,
@@ -109,7 +109,7 @@ struct Skipped {
     errors: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scan {
     pub root: PathBuf,
     pub stats: Stats,
@@ -187,6 +187,77 @@ impl Scan {
             modified_unix: n.modified(),
             partial: n.partial,
         }
+    }
+
+    /// Forget files that a cleanup moved away. Each one leaves its folder's
+    /// listing, and its size and count leave every containing folder. Ids stay
+    /// valid: a forgotten file becomes an unlisted, empty alias, so views that
+    /// show files skip it. Directories and aliases are never forgotten.
+    /// Returns how many files were forgotten.
+    pub fn forget(&mut self, ids: &[Id]) -> usize {
+        let mut forgotten = 0;
+        for &id in ids {
+            let Some(n) = self.nodes.get(id as usize) else {
+                continue;
+            };
+            if n.kind != Kind::File || id == ROOT {
+                continue;
+            }
+            let (logical, allocated, files, parent, next) = (
+                n.stamp.logical,
+                n.stamp.allocated,
+                n.files,
+                n.parent,
+                n.next,
+            );
+            // Unlink from the parent's child chain.
+            if parent != NONE {
+                if self.nodes[parent as usize].first == id {
+                    self.nodes[parent as usize].first = next;
+                } else {
+                    let mut at = self.nodes[parent as usize].first;
+                    while at != NONE {
+                        if self.nodes[at as usize].next == id {
+                            self.nodes[at as usize].next = next;
+                            break;
+                        }
+                        at = self.nodes[at as usize].next;
+                    }
+                }
+            }
+            let mut up = parent;
+            while up != NONE {
+                let folder = &mut self.nodes[up as usize];
+                folder.stamp.logical = folder.stamp.logical.saturating_sub(logical);
+                folder.stamp.allocated = folder.stamp.allocated.saturating_sub(allocated);
+                folder.files = folder.files.saturating_sub(files);
+                up = folder.parent;
+            }
+            let n = &mut self.nodes[id as usize];
+            n.kind = Kind::Alias;
+            n.files = 0;
+            n.stamp.logical = 0;
+            n.stamp.allocated = 0;
+            n.next = NONE;
+            self.stats.unique_files = self.stats.unique_files.saturating_sub(1);
+            forgotten += 1;
+        }
+        forgotten
+    }
+
+    /// The folder at `path` inside this scan, found by name from the root.
+    pub fn find_dir(&self, path: &Path) -> Option<Id> {
+        let rest = path.strip_prefix(&self.root).ok()?;
+        let mut id = ROOT;
+        for part in rest.components() {
+            let std::path::Component::Normal(name) = part else {
+                return None;
+            };
+            id = self
+                .children(id)
+                .find(|&c| self.node(c).kind == Kind::Directory && self.node(c).name == name)?;
+        }
+        Some(id)
     }
 
     /// Every directory is allocated before its children. A reverse pass
@@ -284,6 +355,58 @@ mod tests {
         assert!(tree.open_file(largest).is_ok());
         fs::write(&path, b"new").unwrap();
         assert!(tree.open_file(largest).is_err());
+    }
+
+    #[test]
+    fn forgotten_files_leave_their_folder_and_every_total() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/gone"), b"0123456789").unwrap();
+        fs::write(root.join("a/b/kept"), b"abc").unwrap();
+        fs::write(root.join("a/also gone"), b"xy").unwrap();
+        fs::write(root.join("top"), b"z").unwrap();
+        let mut tree = scan(root, Options::default(), &Control::default()).unwrap();
+        let find = |tree: &Scan, name: &str| {
+            tree.iter()
+                .find(|(_, n)| n.name() == Path::new(name))
+                .map(|(id, _)| id)
+                .unwrap()
+        };
+        let (gone, also, b, a) = (
+            find(&tree, "gone"),
+            find(&tree, "also gone"),
+            find(&tree, "b"),
+            find(&tree, "a"),
+        );
+        assert_eq!(tree.node(ROOT).bytes(Metric::Logical), 16);
+        let before = tree.stats.unique_files;
+        // Directories, the root and unknown ids are never forgotten.
+        assert_eq!(tree.forget(&[b, ROOT, Id::MAX - 1]), 0);
+        assert_eq!(tree.forget(&[gone, also, gone]), 2);
+        assert_eq!(tree.stats.unique_files, before - 2);
+        assert_eq!(tree.node(ROOT).bytes(Metric::Logical), 4);
+        assert_eq!(tree.node(ROOT).files, 2);
+        assert_eq!(tree.node(a).bytes(Metric::Logical), 3);
+        assert_eq!(tree.node(a).files, 1);
+        assert_eq!(tree.node(b).bytes(Metric::Logical), 3);
+        let names = |tree: &Scan, id| {
+            tree.children(id)
+                .map(|c| tree.node(c).name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&tree, b), [PathBuf::from("kept")]);
+        assert_eq!(names(&tree, a), [PathBuf::from("b")]);
+        assert!(
+            tree.largest(Metric::Logical, 10)
+                .iter()
+                .all(|&id| id != gone && id != also)
+        );
+        let base = tree.root.clone();
+        assert_eq!(tree.find_dir(&base.join("a").join("b")), Some(b));
+        assert_eq!(tree.find_dir(&base), Some(ROOT));
+        assert_eq!(tree.find_dir(&base.join("a").join("missing")), None);
+        assert_eq!(tree.find_dir(&base.join("top")), None);
     }
 
     #[test]

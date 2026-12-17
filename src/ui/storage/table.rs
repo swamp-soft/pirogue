@@ -257,7 +257,10 @@ impl Storage {
                             mix(p.secondary, p.accent, 0.5),
                             format!(
                                 "{} exact copies  ·  BLAKE3 {}",
-                                g.files.len(),
+                                g.files
+                                    .iter()
+                                    .filter(|&&f| tree.node(f).kind == Kind::File)
+                                    .count(),
                                 &g.blake3[..16]
                             ),
                         );

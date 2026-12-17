@@ -9,6 +9,7 @@ mod icon;
 mod monitor;
 mod palette;
 pub(crate) use monitor::Monitor;
+pub(crate) mod saved;
 mod storage;
 pub mod style;
 mod term;
@@ -74,6 +75,8 @@ enum Intent {
     Open(PathBuf, Option<u64>),
     Page(Page),
     Theme(Theme),
+    /// Show colours apps choose themselves in the theme's colours, or not.
+    TerminalColors(bool),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Overlay {
@@ -96,6 +99,12 @@ pub struct Workbench {
     overlay: Option<palette::Palette>,
     capture: Option<Capture>,
     close_permitted: bool,
+    /// The workbench folder Files last followed. Files keeps its own place
+    /// until another page moves the workbench somewhere else.
+    files_root: PathBuf,
+    geometry: saved::Geometry,
+    /// The Files folder saved last time, kept when this window never shows Files.
+    saved_files: Option<PathBuf>,
 }
 
 impl Workbench {
@@ -125,12 +134,36 @@ impl Workbench {
             find: find::Find::default(),
             storage: storage::Storage::default(),
             terminals: term::Tabs::new_in(ctx, opts.profile, window),
+            files_root: opts.root.clone(),
+            geometry: saved::Geometry::opening(
+                opts.size,
+                opts.position,
+                opts.maximized,
+                ctx.pixels_per_point(),
+            ),
+            saved_files: opts.saved.as_ref().and_then(|s| s.folder("files")),
             root: opts.root,
             pending_file: opts.file,
             overlay: opts.qa_overlay.map(palette::Palette::new),
             capture: opts.shot.map(Capture::new),
         };
         app.terminals.set_board(opts.lane_key, opts.workspace);
+        if let Some(saved) = &opts.saved {
+            app.browser.restore(saved);
+            app.terminals.restore(saved);
+            if let (Some(metric), Some(mode)) =
+                (saved.get("storage.metric"), saved.get("storage.mode"))
+            {
+                app.storage.prefer(metric, mode);
+            }
+            // The last Files folder, unless this launch named a folder or file.
+            if !opts.launch.explicit_root
+                && app.pending_file.is_none()
+                && let Some(folder) = saved.folder("files")
+            {
+                app.browser.open(&folder);
+            }
+        }
         if app.page == Page::Terminal {
             app.terminals.prepare(
                 opts.command,
@@ -140,11 +173,16 @@ impl Workbench {
                 opts.qa_close,
             );
         }
-        if app.page == Page::Files && app.pending_file.is_none() {
+        if app.page == Page::Files
+            && app.pending_file.is_none()
+            && app.browser.root.as_os_str().is_empty()
+        {
             app.browser.open(&app.root);
         }
         if app.page == Page::Storage {
-            app.storage.open(&app.root, true);
+            // Reopening on Storage shows the volume list; only --storage starts a scan.
+            app.storage
+                .open(&app.root, opts.saved.is_none() || opts.launch.explicit_page);
         }
         if app.page == Page::Search {
             app.find.set(&app.root, Some(&opts.query));
@@ -158,7 +196,10 @@ impl Workbench {
         match event {
             Intent::Page(page) => {
                 self.page = page;
-                if page == Page::Files {
+                if page == Page::Files
+                    && (self.root != self.files_root || self.browser.root.as_os_str().is_empty())
+                {
+                    self.files_root = self.root.clone();
                     self.browser.open(&self.root);
                 }
                 if page == Page::Search {
@@ -175,6 +216,7 @@ impl Workbench {
                 self.theme = theme;
                 theme.apply(ctx);
             }
+            Intent::TerminalColors(on) => self.terminals.themed = on,
             Intent::Browse(path) => {
                 self.root = path;
                 self.browser.open(&self.root);
@@ -494,7 +536,26 @@ impl eframe::App for Workbench {
     }
 }
 impl Workbench {
+    /// What this window would restore next launch.
+    pub(crate) fn remember(&self) -> saved::Saved {
+        let mut s = saved::Saved::default();
+        s.set("theme", self.theme.id());
+        s.set("page", self.page.name());
+        self.geometry.remember(&mut s);
+        self.browser.remember(&mut s);
+        if s.get("files").is_none()
+            && let Some(folder) = &self.saved_files
+        {
+            s.set_path("files", folder);
+        }
+        self.terminals.remember(&mut s);
+        let (metric, mode) = self.storage.preferences();
+        s.set("storage.metric", metric);
+        s.set("storage.mode", mode);
+        s
+    }
     fn paint(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
+        self.geometry.track(ctx);
         let p = self.theme.paint();
         let mut intent = None;
         // egui learns the device texture limit in its first input frame.
@@ -603,6 +664,7 @@ impl Workbench {
                         if self.root != self.browser.root {
                             self.root = self.browser.root.clone();
                         }
+                        self.files_root = self.root.clone();
                     }
                     Page::Storage => self.storage.show(ui, p, &mut intent),
                     Page::Terminal => {
@@ -614,7 +676,7 @@ impl Workbench {
                 }
             });
         if let Some(overlay) = &mut self.overlay
-            && overlay.show(ctx, self.theme, &mut intent)
+            && overlay.show(ctx, self.theme, self.terminals.themed, &mut intent)
         {
             self.overlay = None;
         }
@@ -832,6 +894,23 @@ mod header_tests {
     }
 
     #[test]
+    fn a_window_that_never_shows_files_keeps_the_saved_files_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().canonicalize().unwrap();
+        let mut saved = saved::Saved::default();
+        saved.set_path("files", &folder);
+        // As with --cwd: this launch names its own folder and opens on another page.
+        let mut opts = crate::Options::at(std::env::temp_dir());
+        opts.page = Page::Apps;
+        opts.launch.explicit_root = true;
+        opts.saved = Some(saved);
+        let cc = eframe::CreationContext::_new_kittest(Context::default());
+        let app = Workbench::new(&cc, opts);
+        assert!(app.browser.root.as_os_str().is_empty());
+        assert_eq!(app.remember().folder("files"), Some(folder));
+    }
+
+    #[test]
     fn changing_pages_keeps_each_target_stable_and_commands_clickable() {
         let ctx = Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -856,6 +935,10 @@ mod header_tests {
             qa_close: false,
             size: [900., 540.],
             native_frame: false,
+            position: None,
+            maximized: false,
+            saved: None,
+            persist: false,
         };
         let mut app = Workbench::new(&cc, opts);
         // Draw only the header. These events never start a PTY or touch the desktop.

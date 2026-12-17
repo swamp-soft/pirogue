@@ -15,6 +15,12 @@ pub struct Launch {
     new_window: bool,
     standalone: bool,
     explicit_theme: bool,
+    /// Set by --size. Saved window geometry applies only without it.
+    explicit_size: bool,
+    /// Set by any page, view or command flag. The last page applies only without one.
+    explicit_page: bool,
+    /// Set by --cwd or --open. The last Files folder applies only without one.
+    explicit_root: bool,
 }
 impl Options {
     fn at(root: PathBuf) -> Self {
@@ -38,7 +44,11 @@ impl Options {
             qa_overlay: None,
             qa_close: false,
             size: [1360., 850.],
+            position: None,
+            maximized: false,
             native_frame: false,
+            saved: None,
+            persist: false,
         }
     }
     fn window_title(&self) -> String {
@@ -75,7 +85,14 @@ pub struct Options {
     qa_overlay: Option<ui::Overlay>,
     qa_close: bool,
     size: [f32; 2],
+    /// A remembered position on a connected monitor, in points.
+    position: Option<egui::Pos2>,
+    maximized: bool,
     native_frame: bool,
+    /// Remembered preferences for this window's pages.
+    saved: Option<ui::saved::Saved>,
+    /// Save preferences on exit. Never for captures.
+    persist: bool,
 }
 
 fn session_title(value: &std::ffi::OsStr) -> io::Result<String> {
@@ -102,6 +119,34 @@ fn parse() -> io::Result<Options> {
     let mut options = Options::at(cwd);
     while let Some(arg) = args.next() {
         let flag = arg.to_str().ok_or_else(|| invalid("Expected an option"))?;
+        if matches!(
+            flag,
+            "-e" | "--exec"
+                | "--room"
+                | "--agent-view"
+                | "--hardware-view"
+                | "--display-view"
+                | "--lanes"
+                | "--lane"
+                | "--workspace"
+                | "--apps"
+                | "--files"
+                | "--search"
+                | "--storage"
+                | "--open"
+                | "--split"
+                | "--title"
+                | "--tab-color"
+                | "--profile"
+        ) {
+            options.launch.explicit_page = true;
+        }
+        if matches!(flag, "--cwd" | "--open") {
+            options.launch.explicit_root = true;
+        }
+        if flag == "--size" {
+            options.launch.explicit_size = true;
+        }
         let mut next = || {
             args.next()
                 .ok_or_else(|| invalid(format!("Missing value for {flag}")))
@@ -374,22 +419,29 @@ fn start(worker: bool) -> io::Result<()> {
         // environment during this call.
         unsafe { std::env::set_var("PATH", path) };
     }
-    let options = parse()?;
+    let mut options = parse()?;
     let host = match launch::route(&options)? {
         launch::Route::Sent => return Ok(()),
         launch::Route::Native(host) => host,
     };
+    // Only a new desktop window restores and saves preferences.
+    ui::saved::attach(&mut options, ui::saved::Store::local());
     let title = options.window_title();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_decorations(options.native_frame)
+        .with_app_id("pirogue")
+        .with_icon(ui::app_icon())
+        .with_inner_size(options.size)
+        .with_min_inner_size([560., 420.])
+        .with_active(options.shot.is_none())
+        .with_maximized(options.maximized)
+        .with_drag_and_drop(true);
+    if let Some(position) = options.position {
+        viewport = viewport.with_position(position);
+    }
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_decorations(options.native_frame)
-            .with_app_id("pirogue")
-            .with_icon(ui::app_icon())
-            .with_inner_size(options.size)
-            .with_min_inner_size([560., 420.])
-            .with_active(options.shot.is_none())
-            .with_drag_and_drop(true),
+        viewport,
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
         vsync: true,

@@ -51,12 +51,25 @@ pub struct Storage {
     choosing: bool,
     old: bool,
     compact_list: bool,
+    /// Files handed to the open review, checked against the disk once it ends.
+    reviewed: Vec<Id>,
+    /// Files removed from this scan's view after cleanups since it was read.
+    adjusted: usize,
+    /// The folder and view to return to once a rescan finishes.
+    keep: Option<(PathBuf, Filter)>,
+    /// The sort and view a new scan starts with, remembered between launches.
+    preferred: Option<(Metric, Mode)>,
 }
 struct Place {
     path: PathBuf,
     title: String,
     detail: String,
     cleanup: bool,
+}
+
+/// The file is no longer at its scanned path.
+fn moved(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn place_row(ui: &mut Ui, p: Paint, option: &Place) -> bool {
@@ -148,10 +161,18 @@ impl Storage {
         }));
     }
     fn start(&mut self, path: PathBuf, old: bool) {
-        self.filter = Filter::default();
+        let (metric, mode) = self.preferred();
+        self.filter = Filter {
+            metric,
+            mode,
+            ..Filter::default()
+        };
         if old {
             self.filter.mode = Mode::Old;
         }
+        self.reviewed.clear();
+        self.adjusted = 0;
+        self.keep = None;
         self.choosing = false;
         self.old = old;
         self.compact_list = false;
@@ -170,10 +191,72 @@ impl Storage {
         self.picked.clear();
         self.selection = None;
     }
+    /// Read the same folder again and return to the same folder and view.
     fn refresh(&mut self) {
         if let Some(path) = self.source.clone() {
+            let keep = self
+                .tree
+                .as_ref()
+                .map(|t| (t.path(self.filter.dir), self.filter.clone()));
             self.start(path, self.old);
+            self.keep = keep;
         }
+    }
+    /// After a cleanup, drop the files that are no longer on disk from this
+    /// scan instead of scanning everything again. Files that failed to move
+    /// stay listed and selected. The folder, view, filter and scroll stay.
+    fn forget_moved(&mut self) {
+        let ids = std::mem::take(&mut self.reviewed);
+        let Some(tree) = self.tree.as_mut() else {
+            return;
+        };
+        let gone: Vec<Id> = ids
+            .into_iter()
+            .filter(|&id| tree.node(id).kind == Kind::File && moved(&tree.path(id)))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.adjusted += Arc::make_mut(tree).forget(&gone);
+        for id in &gone {
+            self.picked.remove(id);
+        }
+        if self.selection.is_some_and(|s| gone.contains(&s)) {
+            self.selection = None;
+        }
+        self.list(true);
+    }
+    fn preferred(&self) -> (Metric, Mode) {
+        self.preferred.unwrap_or((Metric::Allocated, Mode::Map))
+    }
+    /// The sort and view to remember: `(metric, mode)` as saved names.
+    pub fn preferences(&self) -> (&'static str, &'static str) {
+        let (metric, mode) = self.preferred();
+        let metric = match metric {
+            Metric::Allocated => "allocated",
+            Metric::Logical => "logical",
+        };
+        let mode = match mode {
+            Mode::Largest => "largest",
+            Mode::Types => "types",
+            Mode::Old => "old",
+            _ => "map",
+        };
+        (metric, mode)
+    }
+    pub fn prefer(&mut self, metric: &str, mode: &str) {
+        self.preferred = Some((
+            match metric {
+                "logical" => Metric::Logical,
+                _ => Metric::Allocated,
+            },
+            match mode {
+                "largest" => Mode::Largest,
+                "types" => Mode::Types,
+                "old" => Mode::Old,
+                _ => Mode::Map,
+            },
+        ));
     }
     pub fn busy(&self) -> bool {
         self.review.busy()
@@ -182,6 +265,11 @@ impl Storage {
         self.review.active() || self.choosing
     }
     fn rebuild(&mut self) {
+        self.list(false);
+    }
+    /// List the current view. `keep_place` holds the scroll position and the
+    /// highlighted entry, for a view that only lost some files.
+    fn list(&mut self, keep_place: bool) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -192,9 +280,11 @@ impl Storage {
             f.list(&tree, &picked, dupes.as_deref(), ctl)
         }));
         self.delayed = None;
-        self.rows = Rows::default();
-        self.reset_scroll = true;
-        self.selection = None;
+        if !keep_place {
+            self.rows = Rows::default();
+            self.reset_scroll = true;
+            self.selection = None;
+        }
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some(result) = Job::poll(&mut self.places) {
@@ -206,6 +296,17 @@ impl Storage {
         if let Some(result) = Job::poll(&mut self.scan) {
             match result {
                 Ok(tree) => {
+                    if let Some((dir, filter)) = self.keep.take() {
+                        self.filter = Filter {
+                            dir: tree.find_dir(&dir).unwrap_or(ROOT),
+                            mode: match filter.mode {
+                                // The selection belonged to the old scan.
+                                Mode::Selection => Mode::Map,
+                                mode => mode,
+                            },
+                            ..filter
+                        };
+                    }
                     self.tree = Some(tree);
                     self.rebuild();
                 }
@@ -233,7 +334,7 @@ impl Storage {
             }
         }
         if self.review.poll(ctx) {
-            self.refresh();
+            self.forget_moved();
         }
         if self.scan.is_some()
             || self.listing.is_some()
@@ -253,6 +354,9 @@ impl Storage {
     }
     fn mode(&mut self, mode: Mode) {
         self.filter.mode = mode;
+        if matches!(mode, Mode::Map | Mode::Largest | Mode::Types | Mode::Old) {
+            self.preferred = Some((self.preferred().0, mode));
+        }
         self.filter.query.clear();
         self.filter.extension = None;
         self.rebuild();
@@ -307,20 +411,14 @@ impl Storage {
             if width > 795.
                 && let Some(t) = self.tree.as_ref()
             {
-                w::pill(
-                    ui,
-                    p,
-                    if t.node(ROOT).partial {
-                        "Partial scan"
-                    } else {
-                        "Scanned"
-                    },
-                    if t.node(ROOT).partial {
-                        p.amber
-                    } else {
-                        p.accent
-                    },
-                );
+                let (text, tone) = if t.node(ROOT).partial {
+                    ("Partial scan", p.amber)
+                } else if self.adjusted > 0 {
+                    ("Adjusted after cleanup", p.amber)
+                } else {
+                    ("Scanned", p.accent)
+                };
+                w::pill(ui, p, text, tone);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 #[cfg(windows)]
@@ -344,7 +442,10 @@ impl Storage {
         });
         ui.add_space(2.);
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 154.).max(160.);
+            // Leave room for Scan and Rescan so the row never widens the page.
+            let labeled = ui.available_width() > 640.;
+            let reserve = if labeled { 250. } else { 160. };
+            let width = (ui.available_width() - reserve).max(160.);
             let path = ui.add(
                 egui::TextEdit::singleline(&mut self.path)
                     .font(mono(13.5))
@@ -369,10 +470,35 @@ impl Storage {
                     self.err = Some("Enter an absolute directory path.".into());
                 }
             }
-            if w::tool(ui, p, Icon::Reload, "Rescan the original folder").clicked() {
+            if self.scan.is_none()
+                && self.source.is_some()
+                && w::action(
+                    ui,
+                    p,
+                    Icon::Reload,
+                    if labeled { "Rescan" } else { "" },
+                    if self.adjusted > 0 {
+                        Tone::Active
+                    } else {
+                        Tone::Quiet
+                    },
+                )
+                .on_hover_text("Read this folder again and keep the current view")
+                .clicked()
+            {
                 self.refresh();
             }
         });
+        if self.adjusted > 0 && self.scan.is_none() {
+            w::caption(
+                ui,
+                p,
+                format!(
+                    "{} removed from this view after cleanup. Sizes are approximate until you rescan.",
+                    counted(self.adjusted, "moved file", "moved files")
+                ),
+            );
+        }
         if let Some(msg) = &self.err {
             let msg = msg.clone();
             ui.horizontal(|ui| {
@@ -564,13 +690,14 @@ impl Storage {
                     )
                     .clicked()
                     {
-                        self.review
-                            .start(tree.clone(), self.picked.iter().copied().collect());
+                        self.reviewed = self.picked.iter().copied().collect();
+                        self.review.start(tree.clone(), self.reviewed.clone());
                     }
                 });
                 for (m, l) in [(Metric::Logical, "Logical"), (Metric::Allocated, "On disk")] {
                     if w::switch(ui, p, self.filter.metric == m, l).clicked() {
                         self.filter.metric = m;
+                        self.preferred = Some((m, self.preferred().1));
                         self.rebuild();
                     }
                 }
@@ -856,5 +983,101 @@ impl Storage {
         }
         let mut list = w::area(ui, "entries", r);
         self.table(&mut list, p, tree, intent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pirogue::job::Control;
+    use std::fs;
+
+    fn settle(s: &mut Storage) {
+        let ctx = egui::Context::default();
+        let start = Instant::now();
+        while (s.scan.is_some() || s.listing.is_some()) && start.elapsed() < Duration::from_secs(10)
+        {
+            s.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.scan.is_none() && s.listing.is_none());
+    }
+
+    #[test]
+    fn a_cleanup_keeps_the_view_and_drops_only_files_that_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        fs::write(tmp.path().join("sub/moved.bin"), b"0123456789").unwrap();
+        fs::write(tmp.path().join("sub/failed.bin"), b"01234").unwrap();
+        fs::write(tmp.path().join("other.bin"), b"012").unwrap();
+        let tree = Arc::new(
+            disk::scan(tmp.path(), disk::Options::default(), &Control::default()).unwrap(),
+        );
+        let id = |name: &str| {
+            tree.iter()
+                .find(|(_, n)| n.name() == Path::new(name))
+                .unwrap()
+                .0
+        };
+        let (moved, failed) = (id("moved.bin"), id("failed.bin"));
+        let sub = tree.find_dir(&tree.root.join("sub")).unwrap();
+        let mut s = Storage {
+            source: Some(tree.root.clone()),
+            tree: Some(tree.clone()),
+            ..Default::default()
+        };
+        s.filter.dir = sub;
+        s.filter.metric = Metric::Logical;
+        s.filter.query = "bin".into();
+        s.picked = BTreeSet::from([moved, failed]);
+        s.reviewed = vec![moved, failed];
+        fs::remove_file(tree.path(moved)).unwrap();
+        drop(tree);
+
+        s.forget_moved();
+        settle(&mut s);
+        assert_eq!(s.adjusted, 1);
+        assert_eq!(
+            s.picked,
+            BTreeSet::from([failed]),
+            "a failed move stays selected"
+        );
+        assert_eq!((s.filter.dir, s.filter.query.as_str()), (sub, "bin"));
+        assert_eq!(s.rows.ids, [failed]);
+        let tree = s.tree.clone().unwrap();
+        assert_eq!(tree.node(ROOT).bytes(Metric::Logical), 8);
+        assert_eq!(tree.node(sub).bytes(Metric::Logical), 5);
+
+        // A rescan reads the folder again and returns to the same folder and view.
+        s.refresh();
+        assert_eq!(s.adjusted, 0);
+        settle(&mut s);
+        let fresh = s.tree.clone().unwrap();
+        assert!(!Arc::ptr_eq(&fresh, &tree));
+        assert_eq!(fresh.path(s.filter.dir), tree.path(sub));
+        assert_eq!(s.filter.query, "bin");
+        assert_eq!(s.filter.metric, Metric::Logical);
+        assert_eq!(s.rows.ids.len(), 1);
+    }
+
+    #[test]
+    fn preferred_sort_and_view_start_new_scans() {
+        let mut s = Storage::default();
+        assert_eq!(s.preferences(), ("allocated", "map"));
+        s.prefer("logical", "largest");
+        assert_eq!(s.preferences(), ("logical", "largest"));
+        s.prefer("nonsense", "duplicates");
+        assert_eq!(s.preferences(), ("allocated", "map"));
+        s.prefer("logical", "types");
+        let tmp = tempfile::tempdir().unwrap();
+        s.start(tmp.path().to_owned(), false);
+        assert_eq!(
+            (s.filter.metric, s.filter.mode),
+            (Metric::Logical, Mode::Types)
+        );
+        // Cache locations still open on old files.
+        s.start(tmp.path().to_owned(), true);
+        assert_eq!(s.filter.mode, Mode::Old);
+        settle(&mut s);
     }
 }

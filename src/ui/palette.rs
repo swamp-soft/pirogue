@@ -16,6 +16,8 @@ enum Choice {
     Page(Page),
     Monitor(Monitor),
     Theme(Theme),
+    /// Toggle theme colours for colours that apps choose. Holds the current state.
+    TerminalColors(bool),
 }
 
 impl Choice {
@@ -24,6 +26,7 @@ impl Choice {
             Self::Page(page) => format!("Open {}", page.name()),
             Self::Monitor(view) => format!("Hogwatch   /   {}", view.label()),
             Self::Theme(theme) => format!("Theme   /   {}", theme.name()),
+            Self::TerminalColors(_) => "Terminal   /   Use theme colours in every app".into(),
         }
     }
     fn intent(self) -> Intent {
@@ -31,6 +34,7 @@ impl Choice {
             Self::Page(p) => Intent::Page(p),
             Self::Monitor(v) => Intent::Monitor(v),
             Self::Theme(t) => Intent::Theme(t),
+            Self::TerminalColors(on) => Intent::TerminalColors(!on),
         }
     }
     fn matches(self, query: &str) -> bool {
@@ -96,6 +100,24 @@ impl Choice {
                 );
                 42.
             }
+            Self::TerminalColors(on) => {
+                icon::draw(
+                    ui.painter(),
+                    Icon::Terminal,
+                    center + vec2(20., 0.),
+                    18.,
+                    p.secondary,
+                );
+                let hint = Rect::from_min_max(r.right_top() - vec2(58., 0.), r.max);
+                w::cell(
+                    ui,
+                    hint,
+                    if on { "On" } else { "Off" },
+                    sans(12.),
+                    if on { p.accent } else { p.quiet },
+                );
+                42.
+            }
         };
         let label = match self {
             Self::Theme(t) if !full => t.name().to_owned(),
@@ -137,6 +159,7 @@ impl Palette {
         &mut self,
         ctx: &egui::Context,
         theme: Theme,
+        themed: bool,
         intent: &mut Option<Intent>,
     ) -> bool {
         let full = matches!(self.mode, Overlay::Commands);
@@ -175,6 +198,7 @@ impl Palette {
                 .map(Choice::Page)
                 .chain(Monitor::ALL.into_iter().map(Choice::Monitor))
                 .chain(Theme::all().map(Choice::Theme))
+                .chain(std::iter::once(Choice::TerminalColors(themed)))
                 .filter(|c| {
                     if full {
                         c.matches(&q)
@@ -187,7 +211,7 @@ impl Palette {
             // max height alone grows the list by one footer per frame.
             // Reserve whole rows from the viewport, even while filtering.
             let max_rows = if full {
-                Page::ALL.len() + Monitor::ALL.len() + Theme::all().len()
+                Page::ALL.len() + Monitor::ALL.len() + Theme::all().len() + 1
             } else {
                 Theme::all().len()
             };
@@ -271,7 +295,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                palette.show(ctx, Theme::BAYOU, &mut intent);
+                palette.show(ctx, Theme::BAYOU, false, &mut intent);
             },
         );
         (output, intent)

@@ -5,7 +5,7 @@ mod colors;
 pub mod copy;
 pub mod links;
 mod recipient;
-pub use colors::Palette;
+pub use colors::{Palette, Retint};
 pub use recipient::{session_programs, working_dirs};
 pub mod input;
 
