@@ -5,7 +5,6 @@ use crate::files::{invalid, read_limited, regular};
 use crate::state::{Locked, lock, private};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
     io::{self, Write},
     path::PathBuf,
     thread,
@@ -133,7 +132,7 @@ impl Store {
         tmp.as_file().sync_all()?;
         tmp.persist(self.path()).map_err(|e| e.error)?;
         #[cfg(unix)]
-        File::open(&self.0)?.sync_all()?;
+        std::fs::File::open(&self.0)?.sync_all()?;
         Ok(value)
     }
     fn guard_path(&self, id: &str) -> PathBuf {

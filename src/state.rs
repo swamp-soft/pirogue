@@ -22,6 +22,10 @@ use std::{
 /// lock on a non-inheritable handle already has both properties.
 #[derive(Debug)]
 pub struct Locked {
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "held only so the lock lasts until it is dropped")
+    )]
     file: Option<File>,
     #[cfg(unix)]
     key: Key,
