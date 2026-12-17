@@ -367,7 +367,13 @@ fn start(worker: bool) -> io::Result<()> {
     // Before parsing (`-e` resolves through PATH) and before routing or the event loop start any
     // thread: a Finder launch adopts the login shell's PATH for every tab.
     #[cfg(target_os = "macos")]
-    pirogue::login_path::adopt();
+    if let Some(path) = pirogue::login_path::finder_login_path() {
+        // SAFETY: nothing before this point in main or start() starts a thread, and launch
+        // routing, eframe and every worker start after it. finder_login_path joined its only
+        // reader thread before returning a PATH, so no other thread can read or write the
+        // environment during this call.
+        unsafe { std::env::set_var("PATH", path) };
+    }
     let options = parse()?;
     let host = match launch::route(&options)? {
         launch::Route::Sent => return Ok(()),

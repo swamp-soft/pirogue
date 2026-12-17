@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Finder launches.** On macOS, the desktop opened from Finder or the Dock adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
+- **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview
 

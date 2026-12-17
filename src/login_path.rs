@@ -4,60 +4,70 @@
 //! shell for its PATH once and adopts it, keeping every entry it already had. Set
 //! `PIROGUE_LOGIN_PATH=0` to keep the inherited PATH.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Brackets the PATH in the login shell's output, so startup-file messages are ignored.
-const MARKER: &str = "__PIROGUE_LOGIN_PATH__";
+/// The environment variable that turns the import off when set to `0`.
+pub const OPT_OUT: &str = "PIROGUE_LOGIN_PATH";
 /// Bounds the login shell, including its startup files.
 pub const TIMEOUT: Duration = Duration::from_secs(4);
-/// The most output read from the login shell.
+/// The most output read from the login shell. Anything longer is discarded.
 const LIMIT: usize = 256 * 1024;
 
-/// The PATH printed between the first two markers, with relative, empty and repeated entries
-/// dropped. None when the markers are missing or nothing usable remains.
-pub fn parse_marked(output: &[u8]) -> Option<String> {
-    if !closed(output) {
+/// A marker unique to one probe, so startup-file output cannot imitate it by accident.
+fn new_marker() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let nonce = RandomState::new().hash_one(std::process::id());
+    format!("__PIROGUE_LOGIN_PATH_{nonce:016x}__")
+}
+
+/// The position of the first `needle` in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The bytes between the first two `marker`s, or None until both have arrived.
+fn between<'a>(output: &'a [u8], marker: &str) -> Option<&'a [u8]> {
+    let marker = marker.as_bytes();
+    let start = find(output, marker)? + marker.len();
+    let len = find(&output[start..], marker)?;
+    Some(&output[start..start + len])
+}
+
+/// The PATH printed between the first two `marker`s, with relative, empty and repeated entries
+/// dropped. Only the bytes between the markers are decoded, and only the newline that `printenv`
+/// adds is removed. None when the markers are missing, the value is not UTF-8 or holds a NUL, or
+/// nothing usable remains.
+pub fn parse_marked(output: &[u8], marker: &str) -> Option<String> {
+    let value = between(output, marker)?;
+    let value = value.strip_suffix(b"\n").unwrap_or(value);
+    let text = std::str::from_utf8(value).ok()?;
+    if text.contains('\0') {
         return None;
     }
-    let text = std::str::from_utf8(output).ok()?;
-    let (_, rest) = text.split_once(MARKER)?;
-    let (path, _) = rest.split_once(MARKER)?;
-    let entries = absolute_entries(path.trim());
+    let entries = absolute_entries(text.split(':'));
     (!entries.is_empty()).then(|| entries.join(":"))
 }
 
-/// Whether the output holds both markers, so nothing more needs to be read.
-fn closed(output: &[u8]) -> bool {
-    let marker = MARKER.as_bytes();
-    let mut windows = output.windows(marker.len());
-    windows.position(|w| w == marker).is_some() && windows.any(|w| w == marker)
-}
-
-/// The absolute entries of a PATH value in order, each once.
-fn absolute_entries(path: &str) -> Vec<&str> {
-    let mut seen = Vec::new();
-    for entry in path.split(':').filter(|e| e.starts_with('/')) {
-        if !seen.contains(&entry) {
-            seen.push(entry);
-        }
-    }
-    seen
+/// The absolute entries in order, each once.
+fn absolute_entries<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    entries
+        .filter(|entry| entry.starts_with('/') && seen.insert(*entry))
+        .collect()
 }
 
 /// `login` first, then the entries of `current` that `login` lacks.
 pub fn merge(login: &str, current: &str) -> String {
-    let mut entries = absolute_entries(login);
-    for entry in absolute_entries(current) {
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
-    }
-    entries.join(":")
+    absolute_entries(login.split(':').chain(current.split(':'))).join(":")
 }
 
 /// The shell to ask: `$SHELL` when it names an absolute path to an executable file, else
@@ -69,33 +79,59 @@ pub fn login_shell(shell: Option<OsString>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
 }
 
-#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+/// Stops every process still in the probe's process group: the shell and anything its startup
+/// files left running there. Call it before reaping the shell, so the group still exists.
+#[cfg(target_os = "macos")]
+fn kill_group(leader: u32) {
+    let Ok(group) = libc::pid_t::try_from(leader) else {
+        return;
+    };
+    // SAFETY: kill takes no pointers. The caller has not reaped the leader, so its process group
+    // ID cannot belong to anyone else yet, and a negative ID signals exactly that group.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
 }
 
+/// Stops every process still in the probe's process group: the shell and anything its startup
+/// files left running there. Call it before reaping the shell, so the group still exists.
+#[cfg(target_os = "linux")]
+fn kill_group(leader: u32) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    if let Some(group) = i32::try_from(leader).ok().and_then(Pid::from_raw) {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn kill_group(_leader: u32) {}
+
 /// Asks `shell` for its PATH as an interactive login shell, with no input and no error output.
-/// None when it fails, prints nothing usable or takes longer than `timeout`.
+/// None when it prints nothing usable, prints more than 256 KiB first or takes longer than
+/// `timeout`.
 ///
-/// When this returns Some, the reader thread it started has finished, so the caller may change
-/// the environment. After a timeout the reader can still be blocked on the pipe (a background job
-/// from a startup file may hold it); it never touches the environment, and None tells the caller
-/// to leave the environment alone.
+/// The shell runs in its own process group with the import turned off, so a startup file that
+/// starts Pirogue cannot repeat the probe. Once PATH arrives or the time runs out, the whole group
+/// is stopped. When this returns Some, the reader thread it started has finished, so the caller
+/// may change the environment. After a timeout the reader can stay blocked only while a process
+/// that left the group still holds the pipe; it never touches the environment, and None tells the
+/// caller to leave the environment alone.
 pub fn read_login_path(shell: &Path, timeout: Duration) -> Option<String> {
-    // printenv reports the exported PATH, which every shell, fish included, joins with colons. Its
-    // full path keeps it reachable whatever PATH the startup files leave.
+    let marker = new_marker();
+    // printenv reports the exported PATH, which every shell, fish included, joins with colons.
+    // Full paths keep the probe working whatever PATH the startup files leave; `command printf`
+    // in Zsh would search that PATH.
     let script = format!(
-        "command printf '%s' {MARKER}; /usr/bin/printenv PATH; command printf '%s' {MARKER}"
+        "/usr/bin/printf '%s' {marker}; /usr/bin/printenv PATH; /usr/bin/printf '%s' {marker}"
     );
     let mut child = Command::new(shell)
         .args(["-l", "-i", "-c", &script])
+        .env(OPT_OUT, "0")
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -103,6 +139,7 @@ pub fn read_login_path(shell: &Path, timeout: Duration) -> Option<String> {
         .ok()?;
     let mut output = child.stdout.take()?;
     let (done, outcome) = mpsc::channel();
+    let reader_marker = marker.clone();
     let reader = std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let mut chunk = [0; 8192];
@@ -110,18 +147,22 @@ pub fn read_login_path(shell: &Path, timeout: Duration) -> Option<String> {
         // startup file can keep the pipe open long after the shell has exited.
         while let Ok(n @ 1..) = output.read(&mut chunk) {
             buffer.extend_from_slice(&chunk[..n]);
-            if buffer.len() > LIMIT || closed(&buffer) {
+            if buffer.len() > LIMIT || between(&buffer, &reader_marker).is_some() {
                 break;
             }
         }
         let _ = done.send(buffer);
     });
     let received = outcome.recv_timeout(timeout);
+    kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
     let buffer = received.ok()?;
     reader.join().ok()?;
-    parse_marked(&buffer)
+    if buffer.len() > LIMIT {
+        return None;
+    }
+    parse_marked(&buffer, &marker)
 }
 
 /// The PATH a desktop launch should use, or None to keep `current`. Only a Finder launch is
@@ -145,32 +186,46 @@ pub fn login_path_for(
     (merged != current).then_some(merged)
 }
 
-/// Whether this desktop process was started by Finder, the Dock or `open`, rather than from a
-/// terminal or a Pirogue tab.
-#[cfg(target_os = "macos")]
-pub fn finder_launch() -> bool {
-    !std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::env::var_os("PIROGUE_TAB").is_none()
-        && std::env::current_exe().is_ok_and(|p| p.ends_with("Pirogue.app/Contents/MacOS/pirogue"))
+/// Whether `exe` runs from an app bundle: `<Name>.app/Contents/MacOS/<program>`.
+fn in_app_bundle(exe: &Path) -> bool {
+    let macos = exe.parent();
+    let contents = macos.and_then(Path::parent);
+    let bundle = contents.and_then(Path::parent);
+    macos.and_then(Path::file_name) == Some("MacOS".as_ref())
+        && contents.and_then(Path::file_name) == Some("Contents".as_ref())
+        && bundle.and_then(Path::extension) == Some("app".as_ref())
 }
 
-/// Adopts the login shell's PATH for a Finder launch. Call it on the main thread before any other
-/// thread starts: before launch routing, the event loop and every worker.
+/// Whether a desktop process was started by Finder, the Dock or `open`: launchd (process 1)
+/// started it, it is not a Pirogue tab, and it runs from an app bundle. A terminal launch has the
+/// shell as its parent, even with its input redirected.
+pub fn is_finder_launch(parent: u32, in_tab: bool, exe: &Path) -> bool {
+    parent == 1 && !in_tab && in_app_bundle(exe)
+}
+
+/// Whether this desktop process was started by Finder, the Dock or `open`.
 #[cfg(target_os = "macos")]
-pub fn adopt() {
-    let path = login_path_for(
+pub fn finder_launch() -> bool {
+    std::env::current_exe().is_ok_and(|exe| {
+        is_finder_launch(
+            std::os::unix::process::parent_id(),
+            std::env::var_os("PIROGUE_TAB").is_some(),
+            &exe,
+        )
+    })
+}
+
+/// The login shell's PATH for a Finder launch, or None to keep the inherited PATH. The caller
+/// sets it; the environment is left alone here.
+#[cfg(target_os = "macos")]
+pub fn finder_login_path() -> Option<String> {
+    login_path_for(
         finder_launch(),
-        std::env::var_os("PIROGUE_LOGIN_PATH"),
+        std::env::var_os(OPT_OUT),
         std::env::var_os("SHELL"),
         std::env::var_os("PATH"),
         TIMEOUT,
-    );
-    if let Some(path) = path {
-        // SAFETY: the desktop calls this first on its main thread, before launch routing, eframe or
-        // any worker starts. read_login_path joined its only reader thread before returning Some,
-        // so no other thread can read or write the environment during this call.
-        unsafe { std::env::set_var("PATH", path) };
-    }
+    )
 }
 
 #[cfg(test)]
@@ -178,34 +233,87 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    const MARK: &str = "__PIROGUE_LOGIN_PATH_00000000000000aa__";
+
     fn marked(path: &str) -> Vec<u8> {
-        format!("{MARKER}{path}\n{MARKER}").into_bytes()
+        format!("{MARK}{path}\n{MARK}").into_bytes()
+    }
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Whether `pid` is gone or only waiting to be reaped.
+    fn stopped(pid: &str) -> bool {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+    }
+
+    #[test]
+    fn markers_differ_between_probes() {
+        let first = new_marker();
+        assert!(first.starts_with("__PIROGUE_LOGIN_PATH_") && first.ends_with("__"));
+        assert_ne!(first, new_marker());
     }
 
     #[test]
     fn parse_marked_reads_between_markers_and_ignores_noise() {
-        let mut out = b"Last login: Wed\nWelcome back\n".to_vec();
+        let mut out = b"Last login: Wed\n\xff\xfe not UTF-8\n".to_vec();
         out.extend(marked("/opt/homebrew/bin:/usr/bin"));
         out.extend(b"\ntrailing prompt noise");
         assert_eq!(
-            parse_marked(&out).as_deref(),
+            parse_marked(&out, MARK).as_deref(),
             Some("/opt/homebrew/bin:/usr/bin")
         );
     }
 
     #[test]
-    fn parse_marked_drops_relative_empty_and_repeated_entries() {
-        let out = marked("/a/bin::.:bin:/usr/bin:/a/bin:/usr/bin");
-        assert_eq!(parse_marked(&out).as_deref(), Some("/a/bin:/usr/bin"));
+    fn parse_marked_needs_this_probes_marker() {
+        let other = "__PIROGUE_LOGIN_PATH_00000000000000bb__";
+        let mut out = format!("{other}/wrong/bin{other}").into_bytes();
+        out.extend(marked("/right/bin"));
+        assert_eq!(parse_marked(&out, MARK).as_deref(), Some("/right/bin"));
+        assert_eq!(parse_marked(&marked("/right/bin"), other), None);
     }
 
     #[test]
-    fn parse_marked_rejects_missing_unclosed_or_empty_paths() {
-        assert_eq!(parse_marked(b"/usr/bin:/bin"), None);
-        assert_eq!(parse_marked(format!("{MARKER}/usr/bin").as_bytes()), None);
-        assert_eq!(parse_marked(&marked("")), None);
-        assert_eq!(parse_marked(&marked(".:bin")), None);
-        assert_eq!(parse_marked(&[0xff, 0xfe]), None);
+    fn parse_marked_drops_relative_empty_and_repeated_entries() {
+        let out = marked("/a/bin::.:bin:/usr/bin:/a/bin:/usr/bin");
+        assert_eq!(parse_marked(&out, MARK).as_deref(), Some("/a/bin:/usr/bin"));
+    }
+
+    #[test]
+    fn parse_marked_keeps_spaces_in_directory_names() {
+        let out = marked("/opt/my tools:/opt/tools :/usr/bin");
+        assert_eq!(
+            parse_marked(&out, MARK).as_deref(),
+            Some("/opt/my tools:/opt/tools :/usr/bin")
+        );
+        assert_eq!(parse_marked(&marked(" /opt/tools"), MARK), None);
+    }
+
+    #[test]
+    fn parse_marked_rejects_missing_unclosed_empty_or_invalid_paths() {
+        assert_eq!(parse_marked(b"/usr/bin:/bin", MARK), None);
+        assert_eq!(
+            parse_marked(format!("{MARK}/usr/bin").as_bytes(), MARK),
+            None
+        );
+        assert_eq!(parse_marked(&marked(""), MARK), None);
+        assert_eq!(parse_marked(&marked(".:bin"), MARK), None);
+        assert_eq!(parse_marked(&marked("/usr/bin:/opt/\0bin"), MARK), None);
+        let mut invalid = MARK.as_bytes().to_vec();
+        invalid.extend(b"/usr/\xffbin");
+        invalid.extend(MARK.as_bytes());
+        assert_eq!(parse_marked(&invalid, MARK), None);
     }
 
     #[test]
@@ -218,18 +326,17 @@ mod tests {
             "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         );
         assert_eq!(merge("/a:/b", ""), "/a:/b");
+        assert_eq!(merge("", "/usr/bin:rel:/bin"), "/usr/bin:/bin");
     }
 
-    #[cfg(unix)]
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+    #[test]
+    fn merge_handles_very_long_paths() {
+        let login = (0..50_000).map(|i| format!("/d{i}")).collect::<Vec<_>>();
+        let merged = merge(&login.join(":"), "/d7:/usr/bin");
+        assert_eq!(merged.split(':').count(), 50_001);
+        assert!(merged.starts_with("/d0:/d1:") && merged.ends_with(":/d49999:/usr/bin"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn login_shell_uses_an_absolute_executable_shell_else_zsh() {
         let tmp = tempfile::tempdir().unwrap();
@@ -242,37 +349,94 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn read_login_path_runs_an_interactive_login_shell_command() {
+    fn finder_launch_needs_launchd_no_tab_and_an_app_bundle() {
+        let app = Path::new("/Applications/Pirogue.app/Contents/MacOS/pirogue");
+        assert!(is_finder_launch(1, false, app));
+        let renamed = Path::new("/Users/me/Applications/Pirogue Beta.app/Contents/MacOS/pirogue");
+        assert!(is_finder_launch(1, false, renamed));
+        // A terminal launch with redirected input still has the shell as its parent.
+        assert!(!is_finder_launch(4242, false, app));
+        assert!(!is_finder_launch(1, true, app));
+        for outside in [
+            "/usr/local/bin/pirogue",
+            "/Applications/Pirogue.app/Contents/Resources/pirogue",
+            "/Applications/Pirogue/Contents/MacOS/pirogue",
+            "pirogue",
+        ] {
+            assert!(!is_finder_launch(1, false, Path::new(outside)), "{outside}");
+        }
+    }
+
+    #[test]
+    fn read_login_path_runs_an_interactive_login_shell_with_the_import_off() {
         let tmp = tempfile::tempdir().unwrap();
-        let args = tmp.path().join("args");
+        let seen = tmp.path().join("seen");
         let shell = script(
             tmp.path(),
             "shell",
             &format!(
-                "printf '%s %s %s' \"$1\" \"$2\" \"$3\" > '{}'\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\"",
-                args.display()
+                "printf '%s %s %s %s' \"$1\" \"$2\" \"$3\" \"${OPT_OUT}\" > '{}'\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\"",
+                seen.display()
             ),
         );
         assert_eq!(
             read_login_path(&shell, Duration::from_secs(3)).as_deref(),
             Some("/opt/x/bin:/usr/bin")
         );
-        assert_eq!(std::fs::read_to_string(args).unwrap(), "-l -i -c");
+        assert_eq!(std::fs::read_to_string(seen).unwrap(), "-l -i -c 0");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn read_login_path_gives_up_on_a_slow_shell() {
+    fn read_login_path_ignores_imitation_markers_and_invalid_banners() {
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(tmp.path(), "slow", "sleep 5\n/bin/sh -c \"$4\"");
-        let started = Instant::now();
-        assert_eq!(read_login_path(&shell, Duration::from_millis(300)), None);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        let decoy = "__PIROGUE_LOGIN_PATH_0000000000000000__";
+        let shell = script(
+            tmp.path(),
+            "noisy",
+            &format!(
+                "printf '\\377\\376 banner\\n{decoy}/wrong/bin{decoy}\\n'\nPATH=/opt/x/bin /bin/sh -c \"$4\""
+            ),
+        );
+        assert_eq!(
+            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            Some("/opt/x/bin")
+        );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn read_login_path_works_in_zsh_when_the_profile_path_lacks_printf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = script(
+            tmp.path(),
+            "zsh-shell",
+            "exec /bin/zsh -f -c \"PATH=/opt/none; $4\"",
+        );
+        assert_eq!(
+            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            Some("/opt/none")
+        );
+    }
+
+    #[test]
+    fn read_login_path_gives_up_on_a_slow_shell_and_stops_its_jobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = tmp.path().join("job");
+        let shell = script(
+            tmp.path(),
+            "slow",
+            &format!(
+                "sleep 30 &\necho $! > '{}'\nsleep 5\n/bin/sh -c \"$4\"",
+                pid.display()
+            ),
+        );
+        let started = Instant::now();
+        assert_eq!(read_login_path(&shell, Duration::from_millis(500)), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(stopped(&std::fs::read_to_string(pid).unwrap()));
+    }
+
     #[test]
     fn read_login_path_ignores_a_failing_shell() {
         let tmp = tempfile::tempdir().unwrap();
@@ -280,15 +444,18 @@ mod tests {
         assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn read_login_path_returns_once_the_markers_arrive() {
+    fn read_login_path_returns_once_the_markers_arrive_and_stops_leftover_jobs() {
         // A startup file can leave a background job holding the output open.
         let tmp = tempfile::tempdir().unwrap();
+        let pid = tmp.path().join("job");
         let shell = script(
             tmp.path(),
             "holder",
-            "sleep 5 &\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
+            &format!(
+                "sleep 30 &\necho $! > '{}'\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
+                pid.display()
+            ),
         );
         let started = Instant::now();
         assert_eq!(
@@ -296,23 +463,29 @@ mod tests {
             Some("/opt/y/bin")
         );
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(stopped(&std::fs::read_to_string(pid).unwrap()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_login_path_stops_at_the_markers_when_the_value_is_unusable() {
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(
-            tmp.path(),
-            "empty",
-            &format!("sleep 5 &\nprintf '%s%s' {MARKER} {MARKER}"),
-        );
+        let shell = script(tmp.path(), "empty", "sleep 5 &\nPATH=. /bin/sh -c \"$4\"");
         let started = Instant::now();
         assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn read_login_path_discards_oversized_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = script(
+            tmp.path(),
+            "chatty",
+            "head -c 300000 /dev/zero | tr '\\0' 'a'\nPATH=/opt/z/bin /bin/sh -c \"$4\"",
+        );
+        assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
+    }
+
     #[test]
     fn login_path_for_changes_only_finder_launches() {
         let tmp = tempfile::tempdir().unwrap();
