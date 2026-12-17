@@ -49,7 +49,13 @@ impl Selection {
             .as_deref()
             .and_then(|a| order.iter().position(|&n| n == a));
         let Some(from) = from else {
-            self.only(target);
+            // No anchor shown (a filter hid it): start a range here, keeping a Ctrl selection.
+            if add {
+                self.names.insert(target.to_owned());
+                self.anchor = Some(target.to_owned());
+            } else {
+                self.only(target);
+            }
             return;
         };
         if !add {
@@ -118,6 +124,13 @@ mod tests {
         assert_eq!(picked(&s, &order), ["b", "d", "e"]);
         s.all(&order);
         assert_eq!(s.len(), 5);
+        // Ctrl+Shift with the anchor filtered away adds the target and keeps the rest.
+        let mut s = Selection::default();
+        s.only(order[0]);
+        s.toggle(order[2]);
+        s.retain(&[order[0], order[1], order[3]]);
+        s.extend(&[order[0], order[1], order[3]], 1, true);
+        assert_eq!(picked(&s, &order), ["a", "b"]);
         s.clear();
         assert!(s.is_empty());
         // Without an anchor, Shift+click selects just the clicked entry.

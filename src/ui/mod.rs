@@ -228,7 +228,8 @@ impl Workbench {
             bar.bottom() - 0.5,
             egui::Stroke::new(1_f32, p.line),
         );
-        chrome::title_bar(ui, bar, ink, !self.storage.busy(), |ui, r| {
+        let closable = !self.storage.busy() && !self.browser.busy();
+        chrome::title_bar(ui, bar, ink, closable, |ui, r| {
             let cy = r.center().y;
             let size = r.width();
             let mark = Rect::from_center_size(pos2(r.left() + 25., cy), vec2(26., 26.));
@@ -511,7 +512,7 @@ impl Workbench {
         if self.terminals.poll_lanes(ctx, self.page) {
             self.page = Page::Terminal;
         }
-        let busy = self.storage.busy() || self.terminals.committing();
+        let busy = self.storage.busy() || self.browser.busy() || self.terminals.committing();
         self.terminals
             .guard_window(ctx, busy, self.capture.is_some());
         let closing = self.terminals.closing();

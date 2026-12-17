@@ -137,8 +137,8 @@ alive after a forced termination or protect sessions in other applications.
 | Ctrl+plus / minus / 0 | Increase, decrease or reset terminal text size |
 | Ctrl+L / Ctrl+R in Files | Edit the folder path or refresh |
 | Click / double-click or Enter in Files | Select an entry / open it. A folder's chevron also opens it |
-| Ctrl+click / Shift+click / Ctrl+A in Files | Add or remove one entry, select a range, select every shown entry. Shift+arrows extend; Home, End and Page Up / Down move |
-| Delete in Files | Review moving the selected files to the Recycle Bin or Trash. Folders and links are listed as skipped |
+| Ctrl+click / Shift+click / Ctrl+A in Files (Cmd on a Mac) | Add or remove one entry, select a range, select every shown entry. Shift+arrows extend; Home, End and Page Up / Down move |
+| Delete in Files (Cmd+Delete on a Mac) | Review moving the selected files to the Recycle Bin or Trash. Folders and links are listed as skipped |
 | F11 in a preview | Toggle the file list |
 
 The desktop uses native PTYs with up to 16 tabs and 6,000 lines of scrollback per tab.

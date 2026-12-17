@@ -192,6 +192,85 @@ fn a_click_selects_modifiers_add_and_a_double_click_opens() {
     assert!(matches!(&h.intent, Some(Intent::Open(p, None)) if p == &dir.join("three.txt")));
 }
 
+#[test]
+fn delete_never_reaches_a_row_that_is_not_selected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for name in ["one.txt", "two.txt"] {
+        fs_write(&dir.join(name));
+    }
+    let mut h = Harness::new(&dir);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.files.selection.len(), 1);
+    // Escape clears the selection; the focus row stays but is not highlighted.
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.files.selection.is_empty() && h.files.last_row.is_some());
+    h.key(Key::Delete, Modifiers::NONE);
+    assert!(
+        !h.files.review.active(),
+        "Delete reviewed an unselected file"
+    );
+    assert_eq!(
+        h.files.error.as_deref(),
+        Some("Select one or more files to move.")
+    );
+    // The same after Ctrl+click takes the only selected entry out.
+    h.click("one.txt", Modifiers::NONE, false);
+    h.click("one.txt", Modifiers::COMMAND, false);
+    assert!(h.files.selection.is_empty());
+    h.key(Key::Delete, Modifiers::NONE);
+    assert!(
+        !h.files.review.active(),
+        "Delete reviewed a deselected file"
+    );
+}
+
+#[test]
+fn a_reload_after_files_leave_never_pairs_old_rows_with_new_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs_write(&dir.join(name));
+    }
+    let mut h = Harness::new(&dir);
+    h.key(Key::End, Modifiers::NONE);
+    assert_eq!(h.files.last_row, Some(2));
+    // Two files leave, as after a move, and Files reads the folder again.
+    std::fs::remove_file(dir.join("a.txt")).unwrap();
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    h.files.reload();
+    h.until("the new listing", |f| f.ready() && f.rows.len() == 1);
+    // The highlight followed c.txt by name, and the gone files left the selection.
+    assert_eq!(h.files.last_row, Some(0));
+    assert_eq!(h.files.selection.len(), 1);
+    assert!(h.files.selection.contains(OsStr::new("c.txt")));
+}
+
+#[test]
+fn quick_ctrl_or_shift_clicks_select_and_never_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    for name in ["one.txt", "two.txt"] {
+        fs_write(&dir.join(name));
+    }
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    let mut h = Harness::new(&dir);
+    h.click("one.txt", Modifiers::NONE, false);
+    h.click("two.txt", Modifiers::COMMAND, true);
+    assert!(
+        h.intent.is_none(),
+        "a quick Ctrl double click opened a file"
+    );
+    assert!(h.files.selection.contains(OsStr::new("one.txt")));
+    h.click("folder", Modifiers::SHIFT, true);
+    assert!(h.intent.is_none());
+    assert_eq!(
+        h.files.root, dir,
+        "a quick Shift double click opened the folder"
+    );
+    assert_eq!(h.files.selection.len(), 3);
+}
+
 fn fs_write(path: &Path) {
     std::fs::write(path, b"fixture").unwrap();
 }

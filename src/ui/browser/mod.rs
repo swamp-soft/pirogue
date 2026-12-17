@@ -103,6 +103,10 @@ impl Browser {
             Ok((path, meta.is_dir()))
         }));
     }
+    /// A move is running. The window must stay open until it ends.
+    pub fn busy(&self) -> bool {
+        self.review.busy()
+    }
     pub fn ready(&self) -> bool {
         self.viewer.as_ref().is_none_or(Viewer::ready)
             && self.listing.is_none()
@@ -233,6 +237,15 @@ impl Browser {
         if let Some(result) = Job::poll(&mut self.listing) {
             match result {
                 Ok(folder) => {
+                    // Rows are positions in the old listing. A reload keeps the highlighted
+                    // entry by name and never pairs old positions with the new entries.
+                    if let (Some(old), Some(i)) = (&self.folder, self.last_row)
+                        && let Some(&e) = self.rows.get(i)
+                    {
+                        self.keep = Some(old.entries[e].raw.clone());
+                    }
+                    self.rows.clear();
+                    self.last_row = None;
                     self.folder = Some(Arc::new(folder));
                     self.filter();
                 }
@@ -423,8 +436,10 @@ impl Browser {
     }
 
     pub fn show(&mut self, ui: &mut Ui, p: Paint, intent: &mut Option<Intent>, active: bool) {
+        let reviewing = self.review.active();
         self.review.show(ui.ctx(), p);
-        let keyboard = active && !egui::Popup::is_any_open(ui.ctx()) && !self.review.active();
+        let keyboard =
+            active && !egui::Popup::is_any_open(ui.ctx()) && !reviewing && !self.review.active();
         if keyboard && ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().wants_keyboard_input()
         {
             if self.viewer.is_some() {
@@ -570,7 +585,11 @@ impl Browser {
                             format!("{} selected    ·    Del moves files to the {BIN}", self.selection.len()),
                         );
                     } else {
-                        w::caption(ui, p, "Double-click or Enter to open    ·    Ctrl or Shift+click to select more");
+                        w::caption(ui, p, if cfg!(target_os = "macos") {
+                            "Double-click or Enter to open    ·    Cmd or Shift+click to select more"
+                        } else {
+                            "Double-click or Enter to open    ·    Ctrl or Shift+click to select more"
+                        });
                     }
                 });
             }
@@ -643,7 +662,7 @@ impl Browser {
                 } else if i.key_pressed(Key::PageUp) {
                     Some(focus.map_or(0, |n| n.saturating_sub(page)))
                 } else if i.key_pressed(Key::PageDown) {
-                    Some(focus.map_or(0, |n| (n + page).min(last)))
+                    Some(focus.map_or(0, |n| n.saturating_add(page).min(last)))
                 } else if i.key_pressed(Key::Home) {
                     Some(0)
                 } else if i.key_pressed(Key::End) {
@@ -655,9 +674,12 @@ impl Browser {
                     target,
                     i.modifiers.shift,
                     i.key_pressed(Key::Enter),
-                    i.key_pressed(Key::Backspace),
+                    i.modifiers.is_none() && i.key_pressed(Key::Backspace),
                     i.consume_key(Modifiers::COMMAND, Key::A),
-                    i.modifiers.is_none() && i.key_pressed(Key::Delete),
+                    // A Mac keyboard's delete key is Backspace; Cmd+Delete moves to the Trash.
+                    i.modifiers.is_none() && i.key_pressed(Key::Delete)
+                        || cfg!(target_os = "macos")
+                            && i.consume_key(Modifiers::MAC_CMD, Key::Backspace),
                 )
             });
             if up {
@@ -795,18 +817,21 @@ impl Browser {
                 if resp.drag_started() {
                     resp.dnd_set_drag_payload(path.clone());
                 }
-                // A click selects; a double-click, Enter or a folder's chevron opens.
-                if resp.double_clicked() {
+                // A click selects; a double-click, Enter or a folder's chevron opens. With Ctrl
+                // or Shift held, every click selects, however quickly they come.
+                let m = ui.input(|i| i.modifiers);
+                let plain = !(m.command || m.shift);
+                if plain && resp.double_clicked() {
                     open = Some(i);
                 } else if resp.clicked() {
                     let on_chevron = e.kind == Kind::Folder
                         && resp
                             .interact_pointer_pos()
                             .is_some_and(|pos| pos.x >= r.right() - 36.);
-                    if on_chevron {
+                    if on_chevron && plain {
                         open = Some(i);
                     } else {
-                        clicked = Some((i, ui.input(|i| i.modifiers)));
+                        clicked = Some((i, m));
                     }
                 }
                 if resp.secondary_clicked() {
@@ -931,23 +956,17 @@ impl Browser {
     /// Hand the picked files to the review. Only regular files qualify; anything else picked
     /// is listed there as skipped, so nothing is dropped without saying so.
     fn recycle(&mut self, folder: &Folder) {
-        let picked: Vec<usize> = match self
+        // Only what is highlighted as selected. A focus row without a selection (after Escape,
+        // or after Ctrl+click took the last entry out) is never moved.
+        let picked: Vec<usize> = self
             .rows
             .iter()
             .copied()
             .filter(|&r| self.selection.contains(&folder.entries[r].raw))
-            .collect::<Vec<_>>()
-        {
-            v if v.is_empty() => self
-                .last_row
-                .and_then(|i| self.rows.get(i))
-                .copied()
-                .into_iter()
-                .collect(),
-            v => v,
-        };
+            .collect();
         let mut files = Vec::new();
         let mut skipped = Vec::new();
+        let mut folders = 0;
         for r in picked {
             let e = &folder.entries[r];
             let reason = match e.kind {
@@ -955,7 +974,10 @@ impl Browser {
                     files.push(self.root.join(&e.raw));
                     continue;
                 }
-                Kind::Folder => "folders can't be moved from Files yet",
+                Kind::Folder => {
+                    folders += 1;
+                    "folders can't be moved from Files yet"
+                }
                 Kind::Link => "links are never moved",
                 Kind::Other => "devices and special files are never moved",
             };
@@ -964,8 +986,11 @@ impl Browser {
         self.error = if files.is_empty() {
             Some(if skipped.is_empty() {
                 "Select one or more files to move.".into()
-            } else {
+            } else if folders == skipped.len() {
                 "Folders can't be moved from Files yet. Select files, or inspect the folder in Storage."
+                    .into()
+            } else {
+                "Only files can be moved from Files. Links, devices and folders stay where they are."
                     .into()
             })
         } else if files.len() > MAX_FILES {
