@@ -133,19 +133,21 @@ fn isolated_review_move() {
             .iter()
             .any(|(s, _)| s == "Move file" || s.starts_with("TRASH "))
     );
+    // A reversible move needs no typed code: the button confirms it, and the worker
+    // still checks the reviewed plan's code.
     ui.click("Pirogue Recovery");
-    ui.click("cleanup-code");
-    ui.draw(vec![Event::Text(token.to_lowercase())]);
-    assert_eq!(ui.view.answer, token.to_lowercase());
-    ui.click("Move file");
+    assert!(
+        ui.ctx
+            .read_response(egui::Id::new("cleanup-code"))
+            .is_none()
+    );
+    ui.click("Recycle Bin");
+    assert!(ui.labels.iter().any(|(s, _)| s == blocked));
+    assert!(!ui.labels.iter().any(|(s, _)| s == "Move file"));
     assert_eq!(fs::read(&file).unwrap(), b"unchanged");
     assert!(!root.join("Pirogue").exists());
-    ui.click("Recycle Bin");
-    assert!(ui.view.answer.is_empty());
     ui.click("Pirogue Recovery");
-    ui.click("cleanup-code");
-    ui.draw(vec![Event::Text(token)]);
-    ui.settle();
+    assert!(!token.is_empty());
     ui.click("Move file");
     let start = Instant::now();
     while ui.view.busy() && start.elapsed() < Duration::from_secs(10) {

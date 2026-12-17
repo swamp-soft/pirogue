@@ -490,6 +490,22 @@ impl Terminal {
             .selection_to_string()
             .filter(|s| !s.is_empty())
     }
+    /// Copy the selection and dismiss it, as Windows Terminal does, so the next Ctrl+C reaches
+    /// the program as an interrupt instead of copying the same text again.
+    pub fn copy_and_clear(&self) -> Option<String> {
+        let text = {
+            let mut term = self.state.lock();
+            let text = term.selection_to_string().filter(|s| !s.is_empty());
+            if text.is_some() {
+                term.selection = None;
+            }
+            text
+        };
+        if text.is_some() {
+            self.proxy.wake();
+        }
+        text
+    }
     pub fn select_all(&self) {
         let mut t = self.state.lock();
         let mut sel = Selection::new(

@@ -16,7 +16,6 @@ use std::{
     time::Duration,
 };
 
-#[derive(Default)]
 pub struct Find {
     root: PathBuf,
     location: String,
@@ -29,6 +28,28 @@ pub struct Find {
     focus: bool,
     scroll: bool,
     cancelled: bool,
+}
+impl Default for Find {
+    /// The page starts case-insensitive, like Explorer and most editors. `piro search` keeps
+    /// ripgrep's case-sensitive default and its `-i`.
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            location: String::new(),
+            query: Query {
+                ignore_case: true,
+                ..Query::default()
+            },
+            running: None,
+            results: None,
+            summary: String::new(),
+            error: None,
+            selected: None,
+            focus: false,
+            scroll: false,
+            cancelled: false,
+        }
+    }
 }
 impl Find {
     pub fn set(&mut self, dir: &Path, initial: Option<&str>) {

@@ -42,6 +42,10 @@ pub struct Browser {
     wide: bool,
     split: f32,
     last_row: Option<usize>,
+    /// The highlighted entry's name while a sort or filter runs, so the highlight follows it.
+    keep: Option<std::ffi::OsString>,
+    /// Enter arrived before a typed filter was applied; open the first match once it is.
+    open_when_sorted: bool,
     scroll: bool,
     places: Vec<PathBuf>,
     dropped: Option<Job<(PathBuf, bool)>>,
@@ -142,6 +146,8 @@ impl Browser {
         self.rows.clear();
         self.filter.text.clear();
         self.last_row = None;
+        self.keep = None;
+        self.open_when_sorted = false;
         self.scroll = true;
         self.delayed = None;
         let dir = self.root.clone();
@@ -170,6 +176,11 @@ impl Browser {
     }
     fn filter(&mut self) {
         if let Some(folder) = self.folder.clone() {
+            if let Some(i) = self.last_row
+                && let Some(&e) = self.rows.get(i)
+            {
+                self.keep = Some(folder.entries[e].raw.clone());
+            }
             let f = self.filter.clone();
             self.delayed = None;
             self.sorting = Some(Job::start("sort entries", move |ctl| folder.rows(&f, ctl)));
@@ -202,17 +213,22 @@ impl Browser {
             match result {
                 Ok(rows) => {
                     self.rows = rows;
-                    self.last_row = self
-                        .viewer
-                        .as_ref()
-                        .and_then(|v| v.path.file_name())
-                        .and_then(|name| {
-                            self.rows.iter().position(|&i| {
-                                self.folder
-                                    .as_ref()
-                                    .is_some_and(|f| f.entries[i].raw == name)
-                            })
-                        });
+                    let keep = self.keep.take();
+                    let find = |name: &std::ffi::OsStr| {
+                        self.rows.iter().position(|&i| {
+                            self.folder
+                                .as_ref()
+                                .is_some_and(|f| f.entries[i].raw == name)
+                        })
+                    };
+                    // Keep the highlight on the same entry through a re-sort, a filter or
+                    // Hidden; otherwise fall back to the file being previewed.
+                    self.last_row = keep.as_deref().and_then(find).or_else(|| {
+                        self.viewer
+                            .as_ref()
+                            .and_then(|v| v.path.file_name())
+                            .and_then(find)
+                    });
                 }
                 Err(e) => self.error = Some(clean(&e.to_string())),
             }
@@ -520,6 +536,9 @@ impl Browser {
             return;
         };
         if self.rows.is_empty() {
+            if self.sorting.is_none() && self.delayed.is_none() {
+                self.open_when_sorted = false;
+            }
             w::empty(
                 ui,
                 p,
@@ -534,6 +553,11 @@ impl Browser {
             return;
         }
         let mut open = None;
+        let mut highlight = None;
+        if self.open_when_sorted && self.sorting.is_none() && self.delayed.is_none() {
+            self.open_when_sorted = false;
+            open = Some(self.last_row.unwrap_or(0));
+        }
         if keyboard && !ui.ctx().wants_keyboard_input() {
             let (arrow, enter, up) = ui.input(|i| {
                 (
@@ -559,7 +583,15 @@ impl Browser {
                 self.scroll = true;
             }
             if enter {
-                open = Some(self.last_row.unwrap_or(0));
+                // Enter straight after typing must not open a row from the unfiltered list.
+                if self.delayed.is_some() || self.sorting.is_some() {
+                    if self.delayed.is_some() {
+                        self.filter();
+                    }
+                    self.open_when_sorted = true;
+                } else {
+                    open = Some(self.last_row.unwrap_or(0));
+                }
             }
         }
         ui.spacing_mut().item_spacing.y = 0.;
@@ -658,6 +690,10 @@ impl Browser {
                 if resp.clicked() {
                     open = Some(i)
                 }
+                // The menu acts on the row it was opened on, so highlight that row.
+                if resp.secondary_clicked() {
+                    highlight = Some(i);
+                }
                 resp.context_menu(|ui| {
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(label(&path));
@@ -687,6 +723,9 @@ impl Browser {
                 }
             }
         });
+        if let Some(i) = highlight {
+            self.last_row = Some(i);
+        }
         if let Some(i) = open.filter(|&i| i < self.rows.len()) {
             self.last_row = Some(i);
             let e = &folder.entries[self.rows[i]];
@@ -695,9 +734,19 @@ impl Browser {
             match e.kind {
                 Kind::Folder => self.visit(path),
                 Kind::File => *intent = Some(Intent::Open(path, None)),
-                _ => {
-                    self.error =
-                        Some("Links, devices and special files are excluded from preview.".into())
+                // A junction or a link to a folder opens its target folder. Listings never
+                // read through a link, so the address shows where the files really are.
+                Kind::Link => {
+                    match std::fs::canonicalize(&path) {
+                        Ok(target) if target.is_dir() => self.visit(target),
+                        _ => self.error = Some(
+                            "Links to files are excluded from preview. Open the target instead."
+                                .into(),
+                        ),
+                    }
+                }
+                Kind::Other => {
+                    self.error = Some("Devices and special files are excluded from preview.".into())
                 }
             }
         }
