@@ -1,11 +1,50 @@
 //! Owner-controlled state shared by the desktop and the CLI.
-use crate::files::{invalid, is_link, regular};
+use crate::files::{invalid, is_link};
+#[cfg(unix)]
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 use std::{
     env,
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
 };
+
+/// An exclusive lock on a file, released when dropped or when the process exits.
+///
+/// On Unix this is a POSIX record lock (`fcntl` `F_SETLK`). It belongs to the process, so a
+/// child never inherits it: a terminal still between `fork` and `exec` can't keep a closed lane
+/// looking open, as a copied `flock` descriptor would. Record locks don't exclude threads of the
+/// same process, and closing any descriptor of the file releases them, so [`HELD`] tracks the
+/// files this process holds and [`lock`] never opens one of them again. On Windows a byte-range
+/// lock on a non-inheritable handle already has both properties.
+#[derive(Debug)]
+pub struct Locked {
+    file: Option<File>,
+    #[cfg(unix)]
+    key: Key,
+}
+
+/// A file's device and inode.
+#[cfg(unix)]
+type Key = (u64, u64);
+
+/// The files this process holds locks on. Descriptors opened through another path to a held file
+/// wait here, because closing them would release the lock. They close with the lock.
+#[cfg(unix)]
+static HELD: Mutex<BTreeMap<Key, Vec<File>>> = Mutex::new(BTreeMap::new());
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        let extra = held.remove(&self.key);
+        drop(self.file.take());
+        drop(extra);
+    }
+}
 
 pub fn private(path: &Path, create: bool) -> io::Result<()> {
     #[cfg(unix)]
@@ -35,7 +74,64 @@ pub fn private(path: &Path, create: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn lock(path: &Path) -> io::Result<Option<File>> {
+/// Take the exclusive lock on `path`, creating the file if needed, or `None` when another
+/// process or another part of this one holds it.
+#[cfg(unix)]
+pub fn lock(path: &Path) -> io::Result<Option<Locked>> {
+    use rustix::{fs::FlockOperation, io::Errno};
+    use std::os::unix::fs::MetadataExt;
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && held.contains_key(&(meta.dev(), meta.ino()))
+    {
+        return Ok(None);
+    }
+    let file = open_for_lock(path)?;
+    let meta = file.metadata()?;
+    let key = (meta.dev(), meta.ino());
+    if let Some(extra) = held.get_mut(&key) {
+        // Another path reached a held file after the check above. Closing this descriptor would
+        // release that lock, so it stays open until the holder releases.
+        extra.push(file);
+        return Ok(None);
+    }
+    match rustix::fs::fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {
+            held.insert(key, Vec::new());
+            Ok(Some(Locked {
+                file: Some(file),
+                key,
+            }))
+        }
+        Err(Errno::AGAIN | Errno::ACCESS) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// An exclusive record lock needs a writable descriptor. Links are refused and new lock files
+/// are private.
+#[cfg(unix)]
+fn open_for_lock(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Choose a regular file without links"));
+    }
+    Ok(file)
+}
+
+/// Take the exclusive lock on `path`, creating the file if needed, or `None` when another
+/// process or another part of this one holds it.
+#[cfg(windows)]
+pub fn lock(path: &Path) -> io::Result<Option<Locked>> {
+    use crate::files::regular;
+    use std::fs::TryLockError;
     let file = match regular(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => match File::create_new(path) {
             Ok(f) => f,
@@ -45,7 +141,7 @@ pub fn lock(path: &Path) -> io::Result<Option<File>> {
         other => other?,
     };
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Locked { file: Some(file) })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -64,4 +160,140 @@ pub fn root() -> io::Result<PathBuf> {
         .or_else(|| crate::files::home().map(|p| p.join(".local/state")))
         .map(|p| p.join("pirogue"));
     dir.ok_or_else(|| invalid("Local state directory unavailable"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const PROBE: &str = "PIROGUE_LOCK_PROBE";
+
+    /// This test binary, run as another process that locks `path` and acts as `mode` says.
+    fn probe(path: &Path, mode: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "state::tests::probe_process", "--nocapture"])
+            .env(PROBE, path)
+            .env("PIROGUE_LOCK_MODE", mode);
+        cmd
+    }
+
+    /// The other side of [`probe`]. Without its variables it does nothing.
+    #[test]
+    fn probe_process() {
+        let Some(path) = std::env::var_os(PROBE) else {
+            return;
+        };
+        let locked = lock(Path::new(&path)).unwrap();
+        match std::env::var("PIROGUE_LOCK_MODE").unwrap().as_str() {
+            "free" => assert!(locked.is_some(), "the lock was held"),
+            "held" => assert!(locked.is_none(), "the lock was free"),
+            "hold" => {
+                assert!(locked.is_some());
+                println!("holding");
+                std::io::stdout().flush().unwrap();
+                // Hold until the parent closes stdin.
+                std::io::stdin().read_line(&mut String::new()).unwrap();
+            }
+            mode => panic!("unknown mode {mode}"),
+        }
+    }
+
+    fn in_another_process(path: &Path, mode: &str) -> bool {
+        probe(path, mode)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// A child forked while a lock is held never holds the lock itself, even before it execs.
+    #[test]
+    fn a_starting_child_never_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lane.lock");
+        let held = lock(&path).unwrap().unwrap();
+        let (forking, forked) = mpsc::channel();
+        let starter = std::thread::spawn(move || {
+            let mut cmd = Command::new("/usr/bin/true");
+            // SAFETY: the child only sleeps between fork and exec, which is async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(())
+                });
+            }
+            forking.send(()).unwrap();
+            cmd.spawn().unwrap().wait().unwrap()
+        });
+        forked.recv().unwrap();
+        // Let the fork happen. The child stays between fork and exec for half a second.
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+        assert!(
+            lock(&path).unwrap().is_some(),
+            "the starting child held the lock"
+        );
+        assert!(starter.join().unwrap().success());
+    }
+
+    /// One holder per process, and checking a held lock never releases it.
+    #[test]
+    fn a_held_lock_excludes_this_process_and_others_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lane.lock");
+        let held = lock(&path).unwrap().unwrap();
+        assert!(lock(&path).unwrap().is_none());
+        let other = path.clone();
+        assert!(
+            std::thread::spawn(move || lock(&other).unwrap().is_none())
+                .join()
+                .unwrap()
+        );
+        // A hard link is another path to the same file.
+        let link = dir.path().join("alias.lock");
+        fs::hard_link(&path, &link).unwrap();
+        assert!(lock(&link).unwrap().is_none());
+        // None of those checks released it.
+        assert!(in_another_process(&path, "held"));
+        drop(held);
+        assert!(in_another_process(&path, "free"));
+        assert!(lock(&link).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_lock_another_process_holds_is_not_ours_until_it_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lane.lock");
+        let mut holder = probe(&path, "hold")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+        assert!(lines.any(|l| l.unwrap() == "holding"));
+        assert!(lock(&path).unwrap().is_none());
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(lock(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn links_are_refused_and_new_lock_files_are_private() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lane.lock");
+        drop(lock(&path).unwrap().unwrap());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let link = dir.path().join("link.lock");
+        symlink(&path, &link).unwrap();
+        assert!(lock(&link).is_err());
+    }
 }

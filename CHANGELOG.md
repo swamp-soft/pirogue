@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Lanes reopen reliably.** A lane closed while another tab was starting could still look open, or refuse to reopen, for a moment. On macOS and Linux, lane and window locks are now process-owned record locks, which a starting child process never holds. Quit every older Pirogue and `piro` after updating, because the two lock kinds don't see each other on Linux.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview
