@@ -6,8 +6,8 @@
 - **Clipboard reads.** A program that asks to read the clipboard waits for **Allow once** or **Deny** in its tab. The status bar reports every clipboard write and read.
 - **Larger pastes.** Pastes, clipboard writes and reads are limited to 64 MiB, up from 1 MiB for pastes. Paste text is checked in one pass, and the review shows a preview of the first 200 lines, so a large paste no longer slows the window.
 - **Lanes reopen reliably.** A lane closed while another tab was starting could still look open, or refuse to reopen, for a moment. On macOS and Linux, lane and window locks are now process-owned record locks, which a starting child process never holds. Quit every older Pirogue and `piro` after updating, because the two lock kinds don't see each other on Linux.
-- **Shift+Enter.** The terminal sends a line break, so Claude Code, Codex and PowerShell start a new line without submitting.
-- **Folder shortcuts.** The Piro prompt remembers folders you enter. `cd hog` jumps to the best match when no folder has that name. It also reads an existing zoxide list. Set `PIROGUE_REMEMBER_FOLDERS=0` to turn it off.
+- **Shift+Enter.** The terminal sends a line break, so Claude Code, Codex and, on Windows, PowerShell start a new line without submitting.
+- **Folder shortcuts.** The Piro prompt remembers folders you enter. `cd hog` jumps to the best match when no folder has that name. A path written out, such as `./api` or `/srv/api`, is always literal, and a command that starts with a space is not remembered. It also reads an existing zoxide list. Set `PIROGUE_REMEMBER_FOLDERS=0` to turn it off.
 - **Finder launches.** On macOS, the desktop opened from Finder, the Dock or `open` adopts the login shell's PATH, so tabs find programs the shell profile installs. Set `PIROGUE_LOGIN_PATH=0` to keep the launch PATH.
 
 ## 0.2.0 · Private preview

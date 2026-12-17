@@ -51,10 +51,10 @@ fn valid(path: &str, rank: f64) -> bool {
         && !path.chars().any(unsafe_char)
 }
 
-/// Windows folders differ only by case from their other spellings.
+/// Windows folders differ only by case or slash direction from their other spellings.
 fn key(path: &str) -> String {
     if cfg!(windows) {
-        path.to_lowercase()
+        path.to_lowercase().replace('/', "\\")
     } else {
         path.to_owned()
     }
@@ -63,7 +63,8 @@ fn key(path: &str) -> String {
 /// Every lowercase word must appear in order. The last one must end inside
 /// the final component, so `cd src` prefers `…/app/src` over `…/src/app`.
 fn matches(path: &str, words: &[String]) -> bool {
-    let path = path.to_lowercase();
+    let path = key(&path.to_lowercase());
+    let words: Vec<String> = words.iter().map(|w| key(w)).collect();
     let Some((last, rest)) = words.split_last() else {
         return false;
     };
@@ -123,12 +124,42 @@ fn count(entries: &mut Vec<Entry>, path: &str, now: u64) {
         for e in entries.iter_mut() {
             e.rank *= 0.9;
         }
-        entries.retain(|e| e.rank >= 1.0);
+        // Aging never forgets the folder that was just entered.
+        entries.retain(|e| e.rank >= 1.0 || key(&e.path) == id);
     }
     if entries.len() > MAX_ENTRIES {
         entries.sort_by(|a, b| b.score(now).total_cmp(&a.score(now)));
         entries.truncate(MAX_ENTRIES);
     }
+}
+
+/// The file as saved: the folder just entered and the best-scored others that fit
+/// in [`MAX_BYTES`], so it always reads back.
+fn render_within(entries: &mut Vec<Entry>, visited: &str, now: u64) -> String {
+    let text = render(entries);
+    if text.len() <= MAX_BYTES {
+        return text;
+    }
+    let id = key(visited);
+    entries.sort_by(|a, b| {
+        (key(&b.path) == id)
+            .cmp(&(key(&a.path) == id))
+            .then(b.score(now).total_cmp(&a.score(now)))
+    });
+    let mut size = HEADER.len() + 1;
+    let keep = entries
+        .iter()
+        .take_while(|e| {
+            size += line(e).len();
+            size <= MAX_BYTES
+        })
+        .count();
+    entries.truncate(keep);
+    render(entries)
+}
+
+fn line(e: &Entry) -> String {
+    format!("{:.3}\t{}\t{}\n", e.rank, e.last, e.path)
 }
 
 /// `None` marks a file written by a newer Piro, which must be left alone.
@@ -157,7 +188,7 @@ fn parse(text: &str) -> Option<Vec<Entry>> {
 fn render(entries: &[Entry]) -> String {
     let mut text = format!("{HEADER}\n");
     for e in entries {
-        text.push_str(&format!("{:.3}\t{}\t{}\n", e.rank, e.last, e.path));
+        text.push_str(&line(e));
     }
     text
 }
@@ -291,9 +322,11 @@ impl Places {
             return Ok(());
         };
         let mut entries = self.read()?;
-        count(&mut entries, path, now());
+        let now = now();
+        count(&mut entries, path, now);
+        let text = render_within(&mut entries, path, now);
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        tmp.write_all(render(&entries).as_bytes())?;
+        tmp.write_all(text.as_bytes())?;
         tmp.persist(self.file()).map_err(|e| e.error)?;
         Ok(())
     }
@@ -407,6 +440,91 @@ mod tests {
         count(&mut entries, old.to_str().unwrap(), 2);
         assert_eq!(entries.len(), 1, "the faded folder is forgotten");
         assert!(entries[0].rank < 9_001.0 && entries[0].last == 2);
+    }
+
+    #[test]
+    fn the_saved_list_always_fits_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = Places::at(dir.path().join("shell"));
+        // Long folder names: well under MAX_ENTRIES of them would pass MAX_BYTES.
+        let long = |i: usize| {
+            let name = format!("{i:04}-{}", "x".repeat(3_000));
+            std::env::temp_dir().join(name).to_str().unwrap().to_owned()
+        };
+        let now = now();
+        let mut entries: Vec<Entry> = (0..400)
+            .map(|i| Entry {
+                path: long(i),
+                rank: 1.0 + i as f64 / 1_000.0,
+                last: now,
+            })
+            .collect();
+        assert!(render(&entries).len() > MAX_BYTES);
+        let text = render_within(&mut entries, "", now);
+        assert!(text.len() <= MAX_BYTES);
+        let read: Vec<String> = parse(&text).unwrap().into_iter().map(|e| e.path).collect();
+        let kept: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(read, kept);
+        // The best-scored folders are the ones kept.
+        assert!(entries.iter().all(|e| e.rank > 1.2));
+        // A file filled to a few bytes under the limit: one more visit must still fit.
+        let base = std::env::temp_dir();
+        let overhead = line(&Entry {
+            path: String::new(),
+            rank: 1.0,
+            last: now,
+        })
+        .len();
+        let mut full = Vec::new();
+        let mut size = HEADER.len() + 1;
+        let mut i = 0;
+        while MAX_BYTES - size > 4_000 {
+            let e = Entry {
+                path: long(i),
+                rank: 2.0,
+                last: now,
+            };
+            size += line(&e).len();
+            full.push(e);
+            i += 1;
+        }
+        let prefix = base.join("y").to_str().unwrap().len() - 1;
+        let room = MAX_BYTES - size - overhead - 5 - prefix;
+        full.push(Entry {
+            path: base.join("y".repeat(room)).to_str().unwrap().to_owned(),
+            rank: 1.0,
+            last: now,
+        });
+        let text = render(&full);
+        assert_eq!(text.len(), MAX_BYTES - 5);
+        std::fs::create_dir_all(dir.path().join("shell")).unwrap();
+        std::fs::write(places.file(), &text).unwrap();
+        places.visit(dir.path()).unwrap();
+        assert!(
+            places
+                .read()
+                .unwrap()
+                .iter()
+                .any(|e| Path::new(&e.path) == dir.path())
+        );
+    }
+
+    #[test]
+    fn aging_keeps_the_folder_just_entered() {
+        let a = std::env::temp_dir().join("aging-a");
+        let b = std::env::temp_dir().join("aging-b");
+        let mut entries = vec![entry(&a, MAX_RANK, 0)];
+        count(&mut entries, b.to_str().unwrap(), 1);
+        assert!(entries.iter().any(|e| Path::new(&e.path) == b));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slashes_lean_either_way_on_windows() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(matches(r"C:\work\api", &words("work/api")));
+        assert!(matches("C:/work/api", &words(r"work\api")));
+        assert_eq!(key(r"C:\Work\Api"), key("c:/work/api"));
     }
 
     #[test]

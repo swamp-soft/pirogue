@@ -193,6 +193,7 @@ fn interactive() -> rustyline::Result<u8> {
                 if !line.chars().any(unsafe_text_char) {
                     editor.add_history_entry(line.as_str())?;
                 }
+                session.private = line.starts_with(char::is_whitespace);
                 match session.execute(&line) {
                     Ok(s) => status = s,
                     Err(e) => {
@@ -220,7 +221,25 @@ struct Session {
     /// Only the interactive prompt remembers folders. `-c` keeps a literal
     /// cd, so a script never depends on where the user has been.
     places: Option<jump::Places>,
+    /// The line started with a space: keep it out of history and of the remembered folders.
+    private: bool,
 }
+
+/// A path written out, rather than words to look up: absolute or rooted, on a
+/// drive, or starting with `.`, `..` or `~`. A missing one is an error, never a jump.
+fn explicit(arg: &str) -> bool {
+    use std::path::Component;
+    let path = Path::new(arg);
+    path.has_root()
+        || matches!(
+            path.components().next(),
+            Some(Component::Prefix(_) | Component::CurDir | Component::ParentDir)
+        )
+        || arg == "~"
+        || arg.starts_with("~/")
+        || arg.starts_with("~\\")
+}
+
 impl Session {
     /// Where `cd` leads. An existing folder always wins. Only a miss
     /// consults the remembered ones.
@@ -231,7 +250,9 @@ impl Session {
                 .previous
                 .clone()
                 .ok_or_else(|| invalid("No previous directory"))?,
-            [arg] if self.places.is_none() || Path::new(arg).is_dir() => PathBuf::from(arg),
+            [arg] if self.places.is_none() || explicit(arg) || Path::new(arg).is_dir() => {
+                PathBuf::from(arg)
+            }
             words => {
                 let here = env::current_dir().unwrap_or_default();
                 match self.places.as_ref().and_then(|p| p.find(words, &here)) {
@@ -279,7 +300,8 @@ impl Session {
                     let prev = env::current_dir().ok();
                     env::set_current_dir(dest)?;
                     self.previous = prev;
-                    if let Some(places) = &self.places
+                    if !self.private
+                        && let Some(places) = &self.places
                         && let Ok(here) = env::current_dir()
                     {
                         // The folder change already succeeded. A failed
@@ -634,11 +656,61 @@ mod tests {
         assert!(error.to_string().contains("No remembered folder"));
         assert!(prompt.destination(&args("-")).is_err());
 
+        // A path written out is literal, even when its last name matches a remembered folder.
+        let gone = root.path().join("elsewhere").join("hogwatch");
+        let gone = gone.to_str().unwrap().to_owned();
+        assert_eq!(
+            prompt.destination(std::slice::from_ref(&gone)).unwrap(),
+            Path::new(&gone)
+        );
+        // `/projects/hogwatch` ends the remembered path, but names a folder from the root.
+        for written in [
+            "/projects/hogwatch",
+            "./hogwatch",
+            "../hogwatch",
+            "~/hogwatch",
+        ] {
+            assert_eq!(
+                prompt.destination(&args(written)).unwrap(),
+                Path::new(written),
+                "{written}"
+            );
+        }
+        #[cfg(windows)]
+        for written in [r"\hogwatch", r"C:hogwatch", r"C:\hogwatch"] {
+            assert_eq!(
+                prompt.destination(&args(written)).unwrap(),
+                Path::new(written)
+            );
+        }
+
         let script = Session::default();
         assert_eq!(script.destination(&args("hog")).unwrap(), Path::new("hog"));
         let error = script.destination(&args("proj watch")).unwrap_err();
         assert!(error.to_string().contains("Use cd [DIRECTORY]"));
     }
+    #[test]
+    fn a_private_cd_is_not_remembered() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("secret-project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let state = root.path().join("state").join("shell");
+        let here = env::current_dir().unwrap();
+        let mut session = Session {
+            places: Some(jump::Places::at(state.clone())),
+            private: true,
+            ..Session::default()
+        };
+        let line = format!("cd {}", folder.display());
+        let result = session.execute(&line);
+        env::set_current_dir(&here).unwrap();
+        result.unwrap();
+        assert!(
+            !state.join("folders-v1.tsv").exists(),
+            "a private cd was remembered"
+        );
+    }
+
     #[test]
     fn private_commands_never_enter_the_thousand_line_session_history() {
         use rustyline::history::History;
