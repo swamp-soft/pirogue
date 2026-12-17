@@ -2,6 +2,7 @@ mod close;
 mod color;
 mod interaction;
 mod lanes;
+mod links;
 mod paste;
 pub(super) mod paste_key;
 mod render;
@@ -40,6 +41,7 @@ struct Tab {
     live: lanes::Live,
     renderer: Renderer,
     pointer: Pointer,
+    links: links::Links,
     clipboard: paste::Flow,
     error: Option<String>,
     review: Option<paste::Review>,
@@ -131,6 +133,7 @@ impl Tab {
             palette: &palette,
         };
         self.renderer.show(&grid, &mut self.term.display, focused);
+        self.paint_link(ui, &painter, &response, rect, cell, p.accent);
         if focused && let Some((r, c, _)) = self.term.display.cursor {
             let (c, _) = script::point(
                 &self.term.display,
@@ -312,6 +315,10 @@ impl Tabs {
             t.clipboard.cancel();
             t.ime.clear();
         }
+    }
+    /// A path the user Ctrl+clicked in any pane, for the workbench to open in Files.
+    pub fn take_open(&mut self) -> Option<pirogue::terminal::links::Target> {
+        self.tabs.iter_mut().find_map(|t| t.links.open.take())
     }
     fn current(&mut self) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == self.active)
@@ -541,6 +548,7 @@ impl Tabs {
                     live: lanes::Live::default(),
                     renderer: Renderer::default(),
                     pointer: Pointer::default(),
+                    links: links::Links::default(),
                     clipboard: paste::Flow::default(),
                     error: None,
                     review: None,

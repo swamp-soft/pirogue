@@ -97,6 +97,112 @@ pub fn session_programs(roots: &[Option<u32>]) -> io::Result<Vec<Option<String>>
         .collect())
 }
 
+/// Folders the tab's programs are working in, most specific first: the program
+/// a key press would reach (an agent, or the shell itself), then the shell.
+/// Only used to resolve relative paths that must already exist on disk.
+pub fn working_dirs(root: Option<u32>) -> Vec<std::path::PathBuf> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    if let Ok(lookup) = process_lookup() {
+        pids.push(identify(root, &lookup).pid);
+    }
+    if !pids.contains(&root) {
+        pids.push(root);
+    }
+    let mut dirs = Vec::new();
+    for dir in pids.into_iter().filter_map(cwd_of) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Read a process's current folder from its PEB (x64 layout, stable since Vista).
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Diagnostics::Debug::ReadProcessMemory,
+            Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
+        },
+    };
+    // PROCESS_BASIC_INFORMATION: ExitStatus (padded), PebBaseAddress, then four more words.
+    let mut basic = [0usize; 6];
+    // SAFETY: the handle is used only inside this block and closed once. Every
+    // read targets a caller-owned buffer of exactly the length passed, and a
+    // failed or short read ends the lookup. Offsets follow the documented x64
+    // PEB (ProcessParameters at 0x20) and RTL_USER_PROCESS_PARAMETERS
+    // (CurrentDirectory.DosPath UNICODE_STRING at 0x38: length, then buffer at 0x40).
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
+        let read = |address: usize, buffer: &mut [u8]| {
+            let mut done = 0;
+            ReadProcessMemory(
+                handle,
+                address as *const _,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                Some(&mut done),
+            )
+            .is_ok()
+                && done == buffer.len()
+        };
+        let path = (|| {
+            let status = NtQueryInformationProcess(
+                handle,
+                ProcessBasicInformation,
+                basic.as_mut_ptr().cast(),
+                size_of_val(&basic) as u32,
+                std::ptr::null_mut(),
+            );
+            if status.0 < 0 || basic[1] == 0 {
+                return None;
+            }
+            let mut word = [0u8; 8];
+            // The PEB is the program's own memory, so its pointers are untrusted numbers.
+            read(basic[1].checked_add(0x20)?, &mut word).then_some(())?;
+            let params = usize::from_ne_bytes(word);
+            let mut text = [0u8; 16];
+            (params != 0 && read(params.checked_add(0x38)?, &mut text)).then_some(())?;
+            let len = usize::from(u16::from_ne_bytes([text[0], text[1]]));
+            let buffer = usize::from_ne_bytes(text[8..16].try_into().ok()?);
+            if len == 0 || len % 2 != 0 || buffer == 0 {
+                return None;
+            }
+            let mut raw = vec![0u8; len];
+            read(buffer, &mut raw).then_some(())?;
+            let wide: Vec<u16> = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_ne_bytes(*c))
+                .collect();
+            let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide));
+            // A share as the working folder would send every hover to the network.
+            (path.is_absolute() && super::links::local(&path)).then_some(path)
+        })();
+        let _ = CloseHandle(handle);
+        path
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// macOS and 32-bit Windows fall back to the tab's own folder.
+#[cfg(not(any(all(windows, target_pointer_width = "64"), target_os = "linux")))]
+fn cwd_of(_pid: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 fn describe(root: u32, lookup: impl Fn(u32) -> Option<Process>) -> Option<String> {
     let target = identify(root, &lookup);
     let process = lookup(target.pid)?;

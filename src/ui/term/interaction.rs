@@ -188,8 +188,15 @@ impl Tab {
             )
         };
         if !s.enabled {
+            // A dialog covers the tab: no underline or tooltip from before it opened.
+            self.links.clear();
             return;
         }
+        let over = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|_| hovered)
+            .and_then(|pt| super::links::cell_at(s.rect, s.cell, rows, cols, pt));
+        self.hover_link(ui.ctx(), over);
         let events = ui.input(|i| i.events.clone());
         for e in &events {
             if self.review.is_some() {
@@ -211,6 +218,16 @@ impl Tab {
                     };
                     let (x, y, side) = cell(*pos);
                     if *pressed && (!hovered || !s.rect.contains(*pos)) {
+                        continue;
+                    }
+                    // Ctrl+click (Cmd+click on a Mac) on a resolved path opens it in Files,
+                    // before any selection or report to a program that reads the mouse.
+                    if *pressed
+                        && button == 0
+                        && super::links::opens(modifiers)
+                        && let Some(target) = self.links.at(y, x).cloned()
+                    {
+                        self.links.open = Some(target);
                         continue;
                     }
                     if *pressed {
