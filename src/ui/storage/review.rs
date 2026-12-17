@@ -238,9 +238,18 @@ impl Review {
         } else {
             "Move files"
         };
-        if confirmed(ui, p, &mut self.answer, &token, action, cancel) {
+        // A move can be undone from the destination, so the button is the confirmation. The
+        // plan's code still travels with it: the worker refuses a plan that changed since review.
+        // Permanent removal from Recovery keeps the typed code.
+        let confirm = ui
+            .horizontal(|ui| {
+                *cancel = w::action(ui, p, Icon::Back, "Cancel", Tone::Quiet).clicked();
+                w::action(ui, p, Icon::Trash, action, Tone::Danger).clicked()
+            })
+            .inner;
+        if confirm {
             let plan = self.plan.take().expect("validated plan");
-            let answer = std::mem::take(&mut self.answer);
+            let answer = token;
             #[cfg(windows)]
             let store = self.win.store;
             self.verb = "moved";

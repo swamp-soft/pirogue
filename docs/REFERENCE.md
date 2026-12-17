@@ -253,7 +253,8 @@ piro apps editor --measure --sort gap --desc --json
 piro clean --json
 ```
 
-**Search.** Literal matching is the default. Add `-r` for a regular expression, `-i`
+**Search.** Literal matching is the default. The desktop Search page starts with
+**Match case** off; `piro search` matches case unless you add `-i`. Add `-r` for a regular expression, `-i`
 for case folding, `--hidden` to include hidden paths, or `--no-ignore` to bypass ignore
 rules. `--` ends option parsing. Each matching line produces a single hit with
 one-based line and byte column. The default cap is 1,000 hits and 128 MiB per file.
@@ -273,7 +274,10 @@ The default budget is four million entries. `--max-entries` adjusts it. Check
 `root.partial` and skipped counts in `piro.disk.v1`. Permissions, sparse files,
 shared blocks and live changes can make the totals differ from free-space deltas.
 Duplicate detection groups sizes, samples content and hashes candidates with BLAKE3
-before comparing bytes. A match never schedules removal.
+before comparing bytes. A match never schedules removal. The desktop review lists
+every file and its destination; **Move files** confirms a move to the Recycle Bin,
+Trash or Pirogue Recovery, which can be undone there. Permanent removal from
+Pirogue Recovery still asks for the displayed code.
 
 **Apps.** Search by display name, package, version or publisher. Use `--sort` with
 `name`, `publisher`, `size`, `disk`, `gap`, `first`, `updated` or `used`. Use

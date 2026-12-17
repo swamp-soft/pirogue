@@ -52,7 +52,7 @@ impl Tab {
         self.term.type_bytes(bytes);
     }
     pub(super) fn copy(&self, ctx: &egui::Context) -> bool {
-        if let Some(s) = self.term.copy() {
+        if let Some(s) = self.term.copy_and_clear() {
             ctx.copy_text(s);
             true
         } else {

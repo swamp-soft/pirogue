@@ -68,6 +68,9 @@ fn native_shell_survives_resize_and_interrupt() {
     term.select(row, col, Side::Left, Some(SelectionType::Simple));
     term.select(row, col + 7, Side::Right, None);
     assert_eq!(term.copy().as_deref(), Some("test1234"));
+    // A copy dismisses the selection, so the next Ctrl+C interrupts.
+    assert_eq!(term.copy_and_clear().as_deref(), Some("test1234"));
+    assert_eq!(term.copy(), None);
     term.resize(Size::new(81, 19, 10, 20));
     term.type_bytes(b"echo discard".to_vec());
     std::thread::sleep(Duration::from_millis(170));
