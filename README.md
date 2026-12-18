@@ -17,6 +17,12 @@
 
 Name a build, give it a color, and drag its tab to your second monitor while it runs. Open **Lanes** to see which session needs you. Search the worktree, preview a PDF or find what filled the disk without leaving the window.
 
+<p align="center">
+  <img src="docs/images/terminal.png" width="900" alt="A terminal tab named Tests showing a finished test run">
+</p>
+
+<p align="center"><sub>Screenshots use example data.</sub></p>
+
 ## What's inside
 
 | | |
@@ -31,6 +37,16 @@ Name a build, give it a color, and drag its tab to your second monitor while it 
 | **Copy over SSH** | Remote programs can copy to your clipboard with OSC 52, only just after you use them. Reading the clipboard asks first. |
 | **Piro shell** | A small shell with history search, pipelines and `cd hog` jumps to folders you've visited. Your own shell works too. |
 | **Themes** | Nine built-in palettes, eight of them shared with Hogwatch, plus your own `.ini` files and OLED pixel shifting. |
+
+<p align="center">
+  <img src="docs/images/files.png" width="49%" alt="Files with a formatted Markdown preview">
+  <img src="docs/images/search.png" width="49%" alt="Search results for cart_total across a project">
+</p>
+
+<p align="center">
+  <img src="docs/images/storage.png" width="49%" alt="Storage treemap of a project folder">
+  <img src="docs/images/lanes.png" width="49%" alt="Lanes with four saved workspaces and their resource budgets">
+</p>
 
 ## First run
 
