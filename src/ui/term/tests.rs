@@ -423,9 +423,11 @@ fn desktop_pty_interactions() {
     h.wait("dropped path", |t| t.display.text().contains("two.txt"));
     assert!(!h.tabs.tabs[0].term.display.text().contains("copy-target"));
     h.send(enter());
+    // The Windows console hides the cursor while it repaints, and the IME area below needs one.
     let out = h.wait("file contents", |t| {
         t.display.text().lines().any(|s| s.trim() == "copy-target")
             && t.display.text().contains(" >")
+            && t.display.cursor.is_some()
     });
 
     let ime = out.platform_output.ime.unwrap();
