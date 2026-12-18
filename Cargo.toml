@@ -43,7 +43,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5.0"
 raw-window-handle = "0.6.2"
-windows-core = "0.62.2"
+windows-core = "0.101.0"
 windows = { version = "0.62.2", features = [
     "ApplicationModel", "Foundation_Collections", "Management_Deployment", "Storage",
     "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_Security_Authorization", "Win32_Storage_Packaging_Appx",
