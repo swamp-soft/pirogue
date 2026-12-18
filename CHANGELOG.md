@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Updated the Windows and 3D preview libraries.
+- Updated the interface library (egui 0.38). Text now goes through a maintained font engine, which replaces the unmaintained `ttf-parser`. Building from source needs Rust 1.95.
 
 ## 0.3.0 · First public release
 

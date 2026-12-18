@@ -237,7 +237,7 @@ impl Viewer {
             }) => {
                 if let Some((at, n)) = page {
                     format!("Page {at} of {n}")
-                } else if tex.size() != [*w as usize, *h as usize] {
+                } else if tex.resolution() != [*w as usize, *h as usize] {
                     format!("{w} × {h}   ·   Scaled preview")
                 } else {
                     format!("{w} × {h}")
@@ -380,7 +380,11 @@ impl Viewer {
                             mode = Some(Mode::Page(at + 1));
                         }
                     } else {
-                        w::caption(ui, p, format!("{} × {}", tex.size()[0], tex.size()[1]));
+                        w::caption(
+                            ui,
+                            p,
+                            format!("{} × {}", tex.resolution()[0], tex.resolution()[1]),
+                        );
                     }
                     self.controls(ui, p, Some(&mut one_to_one));
                 }
@@ -434,7 +438,7 @@ impl Viewer {
             }
             Some(Show::Image { tex, .. }) => {
                 self.camera.interact(&mut body, rect, false);
-                let size = tex.size_vec2();
+                let size = tex.resolution_vec2();
                 if one_to_one {
                     let fit = (rect.width() / size.x).min(rect.height() / size.y);
                     self.camera.zoom = (1. / (fit * ui.ctx().pixels_per_point())).clamp(0.06, 40.);
@@ -518,16 +522,17 @@ mod tests {
         let ctx = Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(640., 420.));
         let mut camera = Camera::default();
-        let frame = |camera: &mut Camera, modifiers, events| {
-            let _ = ctx.run(
+        let frame = |camera: &mut Camera, modifiers, mut events: Vec<Event>| {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let _ = crate::ui::style::headless(
+                &ctx,
                 RawInput {
-                    modifiers,
                     screen_rect: Some(rect),
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    CentralPanel::default().show(ctx, |ui| {
+                |ui| {
+                    CentralPanel::default().show(ui, |ui| {
                         camera.interact(ui, ui.max_rect(), true);
                     });
                 },

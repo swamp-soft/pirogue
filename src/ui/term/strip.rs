@@ -75,7 +75,7 @@ impl Movement {
         let end = tab.right() - 29.;
         let body = Rect::from_min_max(tab.min, pos2(end, tab.bottom()));
         let x = Rect::from_center_size(pos2(tab.right() - 15., tab.center().y), vec2(24., 24.));
-        let target = ui.id().with(("tab", t.id));
+        let target = ui.scope_id().with(("tab", t.id));
         self.slots.push(tab);
         let select = ui.interact(body, target, Sense::click_and_drag());
         // The first motion on an inactive Windows viewport can
@@ -151,17 +151,14 @@ impl Movement {
         if select.middle_clicked() || close_hit.middle_clicked() || close_hit.clicked() {
             action = Some(Action::Close(t.id));
         }
-        select.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, &title)
-        });
+        select.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, &title));
         select.on_hover_ui(|ui| {
             ui.label(format!(
                 "{title}   ·   {}\nDrag to move    Right-click to edit    Middle-click to close",
                 label(&t.root)
             ));
         });
-        close_hit
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close tab"));
+        close_hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close tab"));
         close_hit.on_hover_text("Close tab    Ctrl+Shift+W");
 
         (tab.right(), action)

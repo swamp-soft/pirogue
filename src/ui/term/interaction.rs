@@ -140,8 +140,8 @@ impl Tab {
                 self.ime.clear();
                 self.type_keys(s.as_bytes().to_vec());
             }
-            Event::Ime(ImeEvent::Preedit(s)) => self.ime.clone_from(s),
-            Event::Ime(ImeEvent::Disabled) => self.ime.clear(),
+            // Empty text means the composition was dismissed.
+            Event::Ime(ImeEvent::Preedit { text, .. }) => self.ime.clone_from(text),
             Event::Copy => {
                 if !self.copy(ui.ctx()) && m.ctrl && !m.shift {
                     self.term.type_bytes(vec![3]);
@@ -287,6 +287,7 @@ impl Tab {
                     unit,
                     delta,
                     modifiers,
+                    ..
                 } if hovered && !modifiers.ctrl => {
                     let at = ui
                         .input(|i| i.pointer.hover_pos())

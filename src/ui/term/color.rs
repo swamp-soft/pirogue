@@ -123,12 +123,7 @@ pub fn swatches(ui: &mut Ui, p: Paint, value: &mut String) {
                     *value = code.clone();
                 }
                 hit.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
-                        true,
-                        picked,
-                        name,
-                    )
+                    egui::WidgetInfo::selected(egui::Role::Button, true, picked, name)
                 });
                 hit.on_hover_text(format!("{name}   {code}"));
             }
@@ -188,7 +183,7 @@ impl Editor {
         p: Paint,
         windows: &[(egui::ViewportId, String)],
     ) -> Option<Action> {
-        let id = egui::Id::new(("customize-tab", ctx.viewport_id(), self.id));
+        let id = egui::Id::unique(("customize-tab", ctx.viewport_id(), self.id));
         let mut result = None;
         let modal = egui::Modal::new(id)
             .area(egui::Modal::default_area(id).fade_in(false))

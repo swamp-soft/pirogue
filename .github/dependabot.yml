@@ -11,14 +11,8 @@ updates:
         patterns: ["windows", "windows-*"]
       compatible:
         update-types: ["minor", "patch"]
-    ignore:
-      # Newer versions change the interface API and need a newer Rust than we support.
-      # Hogwatch and Pirogue share src files, so both apps have to move together.
-      - dependency-name: "eframe"
-        versions: [">=0.34"]
-      # Needs Rust 1.95. Remove this when rust-version in Cargo.toml gets there.
-      - dependency-name: "rustyline"
-        versions: [">=19"]
+        # Each new version changes the interface API, and both apps have to move together.
+        exclude-patterns: ["eframe"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

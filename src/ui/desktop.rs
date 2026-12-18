@@ -95,17 +95,17 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
-        state.draw(ctx, frame.gl().map(AsRef::as_ref));
+        state.draw(ui, frame.gl().map(AsRef::as_ref));
         for child in state.live.iter().filter(|w| w.id != ROOT) {
             let weak = Arc::downgrade(&self.state);
             let gl = frame.gl().cloned();
-            ctx.show_viewport_deferred(child.id, child.builder.clone(), move |ctx, class| {
+            ui.show_viewport_deferred(child.id, child.builder.clone(), move |ui, class| {
                 if class == egui::ViewportClass::Deferred
                     && let Some(state) = weak.upgrade()
                 {
-                    state.lock().unwrap().draw(ctx, gl.as_deref());
+                    state.lock().unwrap().draw(ui, gl.as_deref());
                 }
             });
         }
@@ -361,7 +361,8 @@ impl Windows {
         self.focus(ctx, index);
         true
     }
-    fn draw(&mut self, ctx: &Context, gl: Option<&glow::Context>) {
+    fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>) {
+        let ctx = &ui.ctx().clone();
         while let Some(incoming) = self.inbox.as_ref().and_then(|inbox| inbox.next()) {
             if let Some((options, origin, reply)) = incoming.take() {
                 let _ = reply.try_send(self.route(ctx, options, origin));
@@ -398,7 +399,7 @@ impl Windows {
         }
         self.drag_escape(ctx);
         let app = &mut self.live[index].app;
-        app.paint(ctx, gl);
+        app.paint(ui, gl);
         self.applied = app.theme;
         if app.close_permitted {
             self.close(ctx, index, gl);

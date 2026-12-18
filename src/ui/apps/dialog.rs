@@ -5,7 +5,7 @@ impl Apps {
         let Some(dialog) = &self.dialog else { return };
         let mut accepted = false;
         let mut close = false;
-        let answer = egui::Modal::new("apps-dialog".into()).show(ctx, |ui| {
+        let answer = egui::Modal::new(egui::Id::unique("apps-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 60.).clamp(260., 430.));
             ui.spacing_mut().item_spacing.y = 10.;
             match dialog {

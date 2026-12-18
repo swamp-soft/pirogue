@@ -453,7 +453,10 @@ fn start(worker: bool) -> io::Result<()> {
         viewport,
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
-        vsync: true,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

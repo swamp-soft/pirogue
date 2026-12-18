@@ -6,7 +6,23 @@ use egui::{
     CentralPanel, Context, DroppedFile, Event, FullOutput, MouseWheelUnit, OutputCommand,
     PointerButton, Pos2, RawInput,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// A file let go over the window.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
 
 pub(super) struct Harness<'a> {
     pub(super) ctx: Context,
@@ -57,16 +73,17 @@ impl<'a> Harness<'a> {
         }
     }
 
-    fn frame(&mut self, events: Vec<Event>, dropped_files: Vec<DroppedFile>) -> FullOutput {
-        self.ctx.run(
+    fn frame(&mut self, events: Vec<Event>, dropped: Vec<Dropped>) -> FullOutput {
+        crate::ui::style::headless(
+            &self.ctx,
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
-                dropped_files,
+                dropped_files: dropped.into_iter().map(|f| Arc::new(f) as _).collect(),
                 ..Default::default()
             },
-            |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                CentralPanel::default().show(ui, |ui| {
                     self.tabs.show(ui, Theme::BAYOU.paint(), self.root, false);
                 });
             },
@@ -412,13 +429,7 @@ fn desktop_pty_interactions() {
     let mut h = Harness::new(dir.path());
     h.wait("prompt", |t| t.display.text().contains(" >"));
     h.send(Event::Paste("cat ".into()));
-    h.frame(
-        vec![],
-        vec![DroppedFile {
-            path: Some(path.clone()),
-            ..Default::default()
-        }],
-    );
+    h.frame(vec![], vec![Dropped(path.clone())]);
     // Dropping a path inserts a quoted argument without pressing Enter.
     h.wait("dropped path", |t| t.display.text().contains("two.txt"));
     assert!(!h.tabs.tabs[0].term.display.text().contains("copy-target"));
@@ -456,6 +467,8 @@ fn desktop_pty_interactions() {
     h.send(Event::MouseWheel {
         unit: MouseWheelUnit::Line,
         delta: vec2(0., 2.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: Modifiers::NONE,
     });
     h.wait("wheel scroll", |t| t.display.offset == 6);
@@ -470,13 +483,7 @@ fn desktop_pty_interactions() {
     tab.monitor = Some(Monitor::Agents);
     h.send(Event::Paste("blocked".into()));
     assert!(h.tabs.tabs[0].error.take().unwrap().contains("shell tab"));
-    h.frame(
-        vec![],
-        vec![DroppedFile {
-            path: Some(path),
-            ..Default::default()
-        }],
-    );
+    h.frame(vec![], vec![Dropped(path)]);
     assert!(h.tabs.tabs[0].error.take().unwrap().contains("shell tab"));
     h.tabs.tabs[0].monitor = None;
     h.send(Event::Text("exit".into()));

@@ -533,7 +533,7 @@ impl Storage {
             self.places(ui, p);
         }
         if self.choosing {
-            let res = egui::Modal::new("choose-volume".into()).show(ui.ctx(), |ui| {
+            let res = egui::Modal::new(egui::Id::unique("choose-volume")).show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 64.).min(630.));
                 ui.set_max_height((ui.ctx().content_rect().height() - 95.).max(220.));
                 ui.horizontal(|ui| {

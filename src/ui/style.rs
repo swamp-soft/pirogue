@@ -152,7 +152,7 @@ impl Theme {
             w.expansion = 0.;
         }
         ctx.set_visuals(v);
-        ctx.style_mut(|s| {
+        ctx.global_style_mut(|s| {
             s.spacing.item_spacing = vec2(8., 7.);
             s.spacing.interact_size = vec2(26., 29.);
             s.spacing.button_padding = vec2(11., 5.);
@@ -339,4 +339,16 @@ pub fn fonts(ctx: &Context) {
         defs.families.insert(family, names);
     }
     ctx.set_fonts(defs);
+}
+
+/// Run one frame without a window. Nothing paints, so the fonts have nowhere to be uploaded.
+#[cfg(test)]
+pub(super) fn headless(
+    ctx: &Context,
+    input: eframe::egui::RawInput,
+    draw: impl FnMut(&mut eframe::egui::Ui),
+) -> eframe::egui::FullOutput {
+    let mut out = ctx.run_ui(input, draw);
+    out.textures_delta.clear();
+    out
 }

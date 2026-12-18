@@ -14,11 +14,7 @@ no-default-features = false
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # ttf-parser 0.25.1 is pulled in transitively via eframe -> epaint -> ab_glyph -> owned_ttf_parser.
-    # Pirogue only passes bundled/trusted UI fonts to epaint, never untrusted user font files.
-    { id = "RUSTSEC-2026-0192", reason = "Transitive via eframe/ab_glyph; only trusted bundled/system UI fonts are parsed." },
-]
+ignore = []
 
 [licenses]
 version = 2

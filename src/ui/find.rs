@@ -350,7 +350,7 @@ impl Find {
         let Some(results) = &self.results else { return };
         let hits = &results.hits;
         let mut chosen = None;
-        if keyboard && !ui.ctx().wants_keyboard_input() {
+        if keyboard && !ui.ctx().egui_wants_keyboard_input() {
             let (down, up, enter) = ui.input(|i| {
                 (
                     i.key_pressed(Key::ArrowDown),

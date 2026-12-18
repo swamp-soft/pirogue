@@ -172,11 +172,15 @@ impl Flow {
         let close = Rect::from_center_size(pos2(r.right() - 22., r.center().y), vec2(31., 31.));
         let body = Rect::from_min_max(r.min, pos2(close.left() - 4., r.bottom()));
         let open = ui
-            .interact(body, ui.id().with("clipboard-preview"), Sense::click())
+            .interact(
+                body,
+                ui.scope_id().with("clipboard-preview"),
+                Sense::click(),
+            )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let painter = ui.painter();
         painter.rect_filled(r, 7., if open.hovered() { p.hover } else { p.surface });
-        let size = card.texture.size_vec2();
+        let size = card.texture.resolution_vec2();
         let scale = (50. / size.x).min(34. / size.y);
         let rect = Rect::from_center_size(pos2(r.left() + 33., r.center().y), size * scale);
         painter.image(

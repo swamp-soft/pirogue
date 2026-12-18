@@ -5,15 +5,16 @@ use egui::{Context, Event, RawInput};
 
 fn draw(ctx: &Context, files: &mut Browser, intent: &mut Option<Intent>, events: Vec<Event>) {
     files.poll(ctx);
-    let _ = ctx.run(
+    let _ = crate::ui::style::headless(
+        ctx,
         RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200., 800.))),
             events,
             ..Default::default()
         },
-        |ctx| {
+        |ui| {
             egui::CentralPanel::default()
-                .show(ctx, |ui| files.show(ui, Theme::BAYOU.paint(), intent, true));
+                .show(ui, |ui| files.show(ui, Theme::BAYOU.paint(), intent, true));
         },
     );
 }

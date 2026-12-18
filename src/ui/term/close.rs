@@ -70,7 +70,7 @@ impl Review {
             Target::Tab(_) => ("Close this tab?", "Close tab"),
             Target::Window => ("Close this window?", "Close window"),
         };
-        let modal = egui::Modal::new("close-sessions".into())
+        let modal = egui::Modal::new(egui::Id::unique("close-sessions"))
             .frame(w::card(p, 20))
             .show(ctx, |ui| {
                 ui.set_width(420_f32.min(ui.ctx().content_rect().width() - 64.).max(240.));

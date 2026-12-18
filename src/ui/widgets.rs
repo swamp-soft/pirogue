@@ -131,7 +131,7 @@ pub fn action(ui: &mut Ui, p: Paint, icon: Icon, text: &str, tone: Tone) -> Resp
             fg,
         );
     }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -177,7 +177,7 @@ pub fn field(
                         .font(sans(14.))
                         .margin(egui::Margin::ZERO)
                         .id_salt(id)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .desired_width((w - 43.).max(10.))
                         .char_limit(4096),
                 )

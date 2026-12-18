@@ -323,10 +323,14 @@ impl Workbench {
                     32.
                 };
                 let rect = Rect::from_center_size(pos2(left + width * 0.5, cy), vec2(width, 32.));
-                let hit = ui.interact(rect, ui.id().with(("page", index)), egui::Sense::click());
+                let hit = ui.interact(
+                    rect,
+                    ui.scope_id().with(("page", index)),
+                    egui::Sense::click(),
+                );
                 hit.widget_info(|| {
                     egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
+                        egui::Role::Button,
                         ui.is_enabled(),
                         active,
                         page.name(),
@@ -408,9 +412,7 @@ impl Workbench {
                     },
                     Tone::Quiet,
                 );
-                theme.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Themes")
-                });
+                theme.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Themes"));
                 if theme.on_hover_text("Themes").clicked() {
                     self.overlay = Some(palette::Palette::new(Overlay::Theme));
                 }
@@ -427,7 +429,7 @@ impl Workbench {
                     .0;
                 let hit = ui.interact(
                     rect,
-                    egui::Id::new("commands-launcher"),
+                    egui::Id::unique("commands-launcher"),
                     egui::Sense::click(),
                 );
                 end = rect.left();
@@ -468,9 +470,7 @@ impl Workbench {
                         );
                     }
                 }
-                hit.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Commands")
-                });
+                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Commands"));
                 if hit
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Command palette    Ctrl+Shift+P")
@@ -532,17 +532,15 @@ impl eframe::App for Workbench {
         // A capture shows the page alone. Wherever the mouse happens to be, it must not leave a
         // tooltip or a highlighted row in the picture.
         if self.capture.is_some() {
-            input
-                .events
-                .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+            input.events.clear();
         }
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.terminals.record_close();
         self.browser.clear(gl);
     }
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.paint(ctx, frame.gl().map(AsRef::as_ref));
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.paint(ui, frame.gl().map(AsRef::as_ref));
     }
 }
 impl Workbench {
@@ -564,7 +562,8 @@ impl Workbench {
         s.set("storage.mode", mode);
         s
     }
-    fn paint(&mut self, ctx: &egui::Context, gl: Option<&eframe::glow::Context>) {
+    fn paint(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
+        let ctx = &ui.ctx().clone();
         self.geometry.track(ctx);
         let p = self.theme.paint();
         let mut intent = None;
@@ -605,7 +604,7 @@ impl Workbench {
         {
             if self.page != Page::Terminal
                 && let Some(path) =
-                    ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()))
+                    ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
             {
                 self.page = Page::Files;
                 self.browser.open(&self.root);
@@ -627,26 +626,26 @@ impl Workbench {
                 }
             });
         }
-        self.theme.orbit(ctx, self.opened.elapsed());
-        egui::TopBottomPanel::top("bar")
-            .exact_height(48.)
+        self.theme.orbit(ui, self.opened.elapsed());
+        egui::Panel::top("bar")
+            .exact_size(48.)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(p.surface))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if closing {
                     ui.disable();
                 }
                 self.header(ui, p, &mut intent)
             });
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(28.)
+        egui::Panel::bottom("status")
+            .exact_size(28.)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
-            .show(ctx, |ui| self.status(ui, p));
+            .show(ui, |ui| self.status(ui, p));
         let terminal = self.page == Page::Terminal;
         let inset = if terminal || ctx.content_rect().width() < 760. {
             12
@@ -662,7 +661,7 @@ impl Workbench {
                         if terminal { 7 } else { 16 },
                     )),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if closing {
                     ui.disable();
                 }
@@ -912,36 +911,39 @@ mod header_tests {
         let mut intent = None;
         let mut pages = [Rect::NOTHING; 6];
         let mut launcher = Rect::NOTHING;
-        let output = ctx.run(
+        let output = crate::ui::style::headless(
+            ctx,
             RawInput {
                 screen_rect: Some(screen),
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::TopBottomPanel::top("test-header")
-                    .exact_height(48.)
+            |ui| {
+                egui::Panel::top("test-header")
+                    .exact_size(48.)
                     .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| {
+                    .show(ui, |ui| {
                         app.header(ui, app.theme.paint(), &mut intent);
                         // Query during the pass. Once egui swaps its pass buffers,
                         // read_response can also see stale geometry from before a resize.
                         pages = std::array::from_fn(|index| {
-                            ctx.read_response(ui.id().with(("page", index)))
+                            ctx.read_response(ui.scope_id().with(("page", index)))
                                 .unwrap()
                                 .rect
                         });
                         launcher = ctx
-                            .read_response(egui::Id::new("commands-launcher"))
+                            .read_response(egui::Id::unique("commands-launcher"))
                             .unwrap()
                             .rect;
                     });
             },
         );
+        // The first frame also tells the window which theme it has.
         assert!(
             output.viewport_output[&ViewportId::ROOT]
                 .commands
-                .is_empty()
+                .iter()
+                .all(|c| matches!(c, egui::ViewportCommand::SetTheme(_)))
         );
         assert!(
             pages

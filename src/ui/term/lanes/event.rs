@@ -190,7 +190,7 @@ impl Tabs {
         let id = n.tab;
         let mut focus = false;
         let mut close = false;
-        egui::Area::new("lane-event".into())
+        egui::Area::new(egui::Id::unique("lane-event"))
             .anchor(Align2::RIGHT_BOTTOM, vec2(-15., -40.))
             .order(egui::Order::Foreground)
             .movable(false)

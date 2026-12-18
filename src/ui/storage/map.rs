@@ -110,7 +110,7 @@ pub(super) fn show(
         if tile.width() < 1. || tile.height() < 1. {
             continue;
         }
-        let response = ui.interact(tile, ui.id().with(index), Sense::click());
+        let response = ui.interact(tile, ui.scope_id().with(index), Sense::click());
         let c = key.map_or(p.quiet, |id| color(p, id));
         let active = key.is_some() && key == selected;
         let hover = response.hovered();

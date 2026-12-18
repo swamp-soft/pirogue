@@ -387,7 +387,7 @@ impl Board {
     pub(super) fn dialog(&mut self, ctx: &egui::Context, p: Paint) -> Option<board::Command> {
         let busy = self.busy();
         let dialog = self.dialog.as_mut()?;
-        let id = egui::Id::new(("lane-editor", dialog.heading().0));
+        let id = egui::Id::unique(("lane-editor", dialog.heading().0));
         let modal = egui::Modal::new(id)
             .area(egui::Modal::default_area(id).fade_in(false))
             .show(ctx, |ui| dialog.content(ui, p, busy));

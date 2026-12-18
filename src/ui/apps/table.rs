@@ -70,7 +70,7 @@ impl Apps {
                 );
             }
             let resp = ui
-                .interact(cell, ui.id().with(idx), egui::Sense::click())
+                .interact(cell, ui.scope_id().with(idx), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 self.set_order(by);
@@ -92,7 +92,7 @@ impl Apps {
         if std::mem::take(&mut self.reset_scroll) {
             scroll = scroll.vertical_scroll_offset(0.);
         }
-        let nav = if active && !ui.ctx().wants_keyboard_input() {
+        let nav = if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|i| {
                 if i.key_pressed(egui::Key::ArrowDown) {
                     1
@@ -107,7 +107,7 @@ impl Apps {
         };
         if active
             && compact
-            && !ui.ctx().wants_keyboard_input()
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
         {
             self.detail = true;
