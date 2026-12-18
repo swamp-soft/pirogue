@@ -271,7 +271,7 @@ fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
         }
         let _ = CloseHandle(snap);
         if let Err(e) = result
-            && e.code() != windows::core::HRESULT::from_win32(ERROR_NO_MORE_FILES.0)
+            && e.code() != ERROR_NO_MORE_FILES.to_hresult()
         {
             return Err(io::Error::other(e));
         }

@@ -76,14 +76,14 @@ fn store_packages(
         let Ok(id) = package.Id() else {
             continue;
         };
-        let family = id.FamilyName().unwrap_or_default().to_string();
+        let family = id.FamilyName().unwrap_or_default().to_string_lossy();
         let name = package
             .DisplayName()
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| id.Name().ok())
             .unwrap_or_default();
-        let display_name = if name.len() == 36 && product_id(&format!("{{{name}}}")) {
+        let display_name = if name.len() == 36 && product_id(&format!("{{{}}}", name.display())) {
             id.Name().unwrap_or_else(|_| name.clone())
         } else {
             name
@@ -91,7 +91,7 @@ fn store_packages(
         let location = package
             .InstalledPath()
             .ok()
-            .map(|p| PathBuf::from(p.to_string()))
+            .map(|p| PathBuf::from(p.to_os_string()))
             .filter(|p| local(p));
         let version = id
             .Version()
@@ -100,19 +100,19 @@ fn store_packages(
         let updated = package
             .InstalledDate()
             .ok()
-            .and_then(|d| filetime(d.UniversalTime))
+            .and_then(|d| filetime(d.universal_time))
             .map(|unix| Evidence::instant(unix, "Package install or update"));
         if display_name.is_empty() {
             continue;
         }
         out.programs.push(Program {
-            name: clean(&display_name.to_string()),
+            name: clean(&display_name.to_string_lossy()),
             version,
             publisher: clean(
                 &package
                     .PublisherDisplayName()
                     .unwrap_or_default()
-                    .to_string(),
+                    .to_string_lossy(),
             ),
             source: "MSIX",
             first_install: installs.get(&family.to_lowercase()).map(|&unix| {

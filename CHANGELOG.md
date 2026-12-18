@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Updated the Windows and 3D preview libraries.
+
 ## 0.3.0 · First public release
 
 - **airceo theme.** Graphite with neon blue and violet joins the built-in themes. bayou stays the default. Built-in theme names are lowercase and both apps list them in one order: the app's own theme, airceo, then the seven shared palettes. The logo and window icon switch to airceo's colors only in that theme.
