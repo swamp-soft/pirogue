@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 · First public release
 
 - **airceo theme.** Graphite with neon blue and violet joins the built-in themes. bayou stays the default. Built-in theme names are lowercase and both apps list them in one order: the app's own theme, airceo, then the seven shared palettes. The logo and window icon switch to airceo's colors only in that theme.
 - **Copying from terminal apps.** Apps that select text themselves, such as Claude Code's full-screen view, now copy it when you finish a drag or use `/copy`, also over SSH. Pirogue accepts a program's clipboard write only within three seconds of input that program received: a click or drag it captured, or a key press while it fills the screen.

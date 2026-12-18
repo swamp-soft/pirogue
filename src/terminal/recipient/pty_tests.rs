@@ -46,6 +46,9 @@ fn read_shortcut() {
     };
     std::io::stdin().read_exact(&mut buf[..count]).unwrap();
     println!("RECEIVED {:02x} {:02x}", buf[0], buf[1]);
+    // The terminal reads what is waiting when a child exits, and on Windows the console host can
+    // still be holding this last line. Stay alive long enough for it to arrive.
+    std::thread::sleep(Duration::from_millis(500));
 }
 
 fn wait(term: &mut Terminal, needle: &str) {
