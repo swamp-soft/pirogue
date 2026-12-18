@@ -528,6 +528,15 @@ impl Workbench {
     }
 }
 impl eframe::App for Workbench {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // A capture shows the page alone. Wherever the mouse happens to be, it must not leave a
+        // tooltip or a highlighted row in the picture.
+        if self.capture.is_some() {
+            input
+                .events
+                .retain(|e| matches!(e, egui::Event::Screenshot { .. }));
+        }
+    }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.terminals.record_close();
         self.browser.clear(gl);
