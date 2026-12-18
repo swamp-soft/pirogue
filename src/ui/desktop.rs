@@ -176,6 +176,7 @@ impl Windows {
         let mut options = Options::at(source.app.root.clone());
         options.theme = source.app.theme;
         options.native_frame = source.native;
+        options.osc52 = source.app.terminals.osc52;
         if let Some(b) = source.bounds {
             options.size = b.size();
         }
@@ -315,6 +316,9 @@ impl Windows {
         let w = &mut self.live[index];
         if !opts.launch.explicit_theme {
             opts.theme = w.app.theme;
+        }
+        if !opts.launch.explicit_osc52 {
+            opts.osc52 = w.app.terminals.osc52;
         }
         if opts.launch.new_window || opts.native_frame && !w.native {
             return self.spawn(ctx, opts, None).is_some();

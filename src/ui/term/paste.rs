@@ -263,10 +263,19 @@ impl Tab {
     /// received in this tab. A read waits for the user to allow or deny it.
     pub(super) fn program_clipboard(&mut self, ctx: &egui::Context) {
         if let Some(write) = self.term.take_write() {
-            self.program_write(ctx, write);
+            if !self.osc52 {
+                // OSC 52 is disabled for this tab; drop writes cleanly.
+            } else if self.monitor.is_some() {
+                self.clipboard
+                    .say("Blocked a clipboard write in a Hogwatch tab");
+            } else {
+                self.program_write(ctx, write);
+            }
         }
         if let Some(read) = self.term.take_read() {
-            if self.monitor.is_some() {
+            if !self.osc52 {
+                self.term.answer(&read, "");
+            } else if self.monitor.is_some() {
                 self.term.answer(&read, "");
                 self.clipboard
                     .say("Blocked a clipboard read in a Hogwatch tab");
@@ -276,15 +285,16 @@ impl Tab {
                 self.clipboard.read = Some(read);
             }
         }
-        if self
-            .clipboard
-            .read
-            .as_ref()
-            .is_some_and(copy::Read::expired)
-        {
-            self.clipboard.read = None;
+        if let Some(read) = self.clipboard.read.take_if(|r| r.expired()) {
+            self.term.answer(&read, "");
             self.clipboard
                 .say("A clipboard read went unanswered and expired");
+        }
+        if let Some(read) = &self.clipboard.read {
+            let wait = read
+                .remaining()
+                .clamp(Duration::from_millis(1), Duration::from_secs(1));
+            ctx.request_repaint_after(wait);
         }
         if let Some((_, job)) = &mut self.clipboard.answering {
             let Some(result) = job.try_result() else {
@@ -326,7 +336,7 @@ impl Tab {
             Err(bytes) => format!(
                 "Blocked a {} clipboard write. The limit is {}",
                 files::bytes(bytes as u64),
-                files::bytes(input::TEXT_LIMIT as u64)
+                files::bytes(copy::WRITE_LIMIT as u64)
             ),
         };
         self.clipboard.say(notice);
@@ -372,6 +382,13 @@ impl Tab {
     #[cfg(all(test, unix))]
     pub(super) fn read_pending(&self) -> bool {
         self.clipboard.read.is_some()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn expire_read(&mut self) {
+        if let Some(read) = &mut self.clipboard.read {
+            read.at = Instant::now() - copy::READ_TIMEOUT - Duration::from_millis(1);
+        }
     }
 
     pub(super) fn request(&mut self, ctx: &egui::Context, mode: Mode) {

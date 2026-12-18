@@ -349,12 +349,9 @@ mod tests {
 
     #[test]
     fn agent_tool_lines_yield_the_path_inside_the_brackets() {
-        let line = "● Update(review\\port-035-20261216\\apiscan\\Program.cs)";
+        let line = "● Update(src\\example\\Program.cs)";
         let col = line.chars().position(|c| c == '(').unwrap() + 3;
-        assert_eq!(
-            texts(line, col),
-            ["review\\port-035-20261216\\apiscan\\Program.cs"]
-        );
+        assert_eq!(texts(line, col), ["src\\example\\Program.cs"]);
         let c = &candidates(&row(line), col)[0];
         assert_eq!((c.start, c.end), (9, line.chars().count() - 1));
         assert!(texts(line, 3).is_empty(), "the tool name is not a path");

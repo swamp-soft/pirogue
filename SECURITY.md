@@ -20,19 +20,23 @@ cannot verify who produced the download.
 - The default shell keeps history in process memory for the current session.
   A leading space skips Piro's history. Terminal scrollback, process arguments
   and a program's own history or logs can still contain that command.
-- A program can replace the clipboard with OSC 52 only within three seconds
-  of input it received in its own tab: a click or drag it captured, or a key
-  press while it fills the screen. That's how a terminal app copies its own
-  selection. Output that arrives on its own, such as a file printed with `cat`
-  or a background job, can't change the clipboard. Neither can the Enter that
-  started it, because a shell prompt doesn't fill the screen.
+- A program can replace the clipboard with OSC 52 (up to 1 MiB) only within
+  three seconds of input it received in its own tab: a click or drag it
+  captured, or a key press while it fills the screen. That's how a terminal
+  app copies its own selection. Output that arrives on its own, such as a file
+  printed with `cat` or a background job, can't change the clipboard. Neither
+  can the Enter that started it, because a shell prompt doesn't fill the
+  screen. Dedicated Hogwatch tabs block OSC 52 clipboard writes.
 - A program can read the clipboard only when you allow it, once per request.
-  Pirogue asks in the tab and answers a denial with empty text. Hogwatch tabs
-  refuse reads without asking. The clipboard can hold passwords and tokens, and
-  anything in the tab can ask, a remote host included.
+  Pirogue asks in the tab and answers a denial or an expired request with
+  empty text. Hogwatch tabs refuse reads without asking. The clipboard can
+  hold passwords and tokens, and anything in the tab can ask, a remote host
+  included.
+- Pass `--no-osc52` (or set `terminal.osc52` to `0` in `desktop/state-v1.txt`)
+  to disable OSC 52 clipboard writes and reads completely.
 - The status bar reports every clipboard write and read, accepted or not.
-  Pastes, writes and reads are limited to 64 MiB each. Pasting multiple lines
-  requires review.
+  Manual pastes and allowed clipboard reads are limited to 64 MiB each; OSC 52
+  program writes are limited to 1 MiB. Pasting multiple lines requires review.
   A program can still interpret any individual key, pasted character or mouse
   gesture as an action. Pasting is disabled in dedicated Hogwatch tabs.
 - Protect screenshots, clipboard contents, command output and machine-readable
@@ -89,7 +93,9 @@ of job completion, ownership or available capacity.
 
 ## Reporting a problem
 
-Send the maintainer a private report with the platform, version, reproduction
-steps and a synthetic fixture where possible. Remove user names, host names,
-paths, command lines, document data and credentials. Do not upload a dump or
-real application inventory to a public issue.
+Report security issues privately via
+[GitHub Security Advisories](https://github.com/swamp-soft/pirogue/security/advisories/new)
+with the platform, version, reproduction steps and a synthetic fixture where
+possible. Remove user names, host names, paths, command lines, document data
+and credentials. Do not upload a dump or real application inventory to a public
+issue.

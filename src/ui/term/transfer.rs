@@ -127,7 +127,9 @@ impl Tabs {
         let n = self.tabs.len();
 
         let profile = self.profile;
+        let osc52 = self.osc52;
         self.profile = opts.profile;
+        self.osc52 &= opts.osc52;
         self.pair = None;
         self.prepare(
             opts.command,
@@ -138,6 +140,7 @@ impl Tabs {
         );
         self.start(p, &opts.root);
         self.profile = profile;
+        self.osc52 = osc52;
         if let Some(i) = after
             && self.tabs.len() > n
         {

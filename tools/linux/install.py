@@ -17,8 +17,9 @@ from pathlib import Path
 PROGRAMS = ("pirogue", "piro", "hogwatch", "hogwatch-tui")
 HOG_LOGO = "payload/Hogwatch/hogwatch.png"
 DOCUMENTS = (
-    "README.md", "SECURITY.md", "THIRD-PARTY-NOTICES.txt",
-    "Hogwatch/README.md", "Hogwatch/CHANGELOG.md", "Hogwatch/LICENSE",
+    "README.md", "SECURITY.md", "LICENSE-MIT", "LICENSE-APACHE",
+    "THIRD-PARTY-NOTICES.txt", "Hogwatch/README.md", "Hogwatch/CHANGELOG.md",
+    "Hogwatch/LICENSE-MIT", "Hogwatch/LICENSE-APACHE",
     "Hogwatch/THIRD-PARTY-NOTICES.txt", "Hogwatch/agents/AGENTS.md",
     "Hogwatch/themes/README.md", "Hogwatch/themes/template.ini",
 )

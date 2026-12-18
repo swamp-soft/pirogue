@@ -96,6 +96,8 @@
       <Component Id="PirogueDocs" Guid="24B6DAAD-0ED0-441C-99D4-618269E400C5" Directory="InstallDir">
         <File Source="payload\README.md" />
         <File Source="payload\SECURITY.md" />
+        <File Source="payload\LICENSE-MIT" />
+        <File Source="payload\LICENSE-APACHE" />
         <File Source="payload\THIRD-PARTY-NOTICES.txt" />
         <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="Version"
                        Type="string" Value="$(PiroVersion)" KeyPath="yes" />
@@ -105,7 +107,8 @@
         <File Source="payload\Hogwatch\README.md" />
         <File Id="HogLogo" Source="payload\Hogwatch\hogwatch.png" />
         <File Source="payload\Hogwatch\CHANGELOG.md" />
-        <File Source="payload\Hogwatch\LICENSE" />
+        <File Source="payload\Hogwatch\LICENSE-MIT" />
+        <File Source="payload\Hogwatch\LICENSE-APACHE" />
         <File Source="payload\Hogwatch\THIRD-PARTY-NOTICES.txt" />
         <RegistryValue Root="HKCU" Key="Software\Pirogue\Setup" Name="Hogwatch"
                        Type="string" Value="$(HogVersion)" KeyPath="yes" />

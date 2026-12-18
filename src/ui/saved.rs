@@ -22,7 +22,7 @@ const MAX_BYTES: usize = 64 * 1024;
 const MAX_VALUE: usize = 4_096;
 
 /// Every key the desktop writes. Unknown keys from a damaged file are dropped.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
     "theme",
     "window",
     "maximized",
@@ -37,6 +37,7 @@ const KEYS: [&str; 15] = [
     "terminal.points",
     "terminal.split",
     "terminal.colors",
+    "terminal.osc52",
     "scale",
 ];
 
@@ -326,6 +327,11 @@ fn restore(opts: &mut Options, saved: Saved) {
     {
         opts.page = page;
     }
+    if !opts.launch.explicit_osc52
+        && let Some(osc52) = saved.flag("terminal.osc52")
+    {
+        opts.osc52 = osc52;
+    }
     opts.saved = Some(saved);
 }
 
@@ -393,13 +399,22 @@ mod tests {
         saved.set("page", "Storage");
         saved.set("window", "20 30 900 700");
         saved.set_flag("maximized", true);
+        saved.set_flag("terminal.osc52", false);
 
         let mut plain = Options::at(std::env::temp_dir());
         restore(&mut plain, saved.clone());
         assert_eq!(plain.theme.id(), "nord");
         assert_eq!(plain.page, crate::ui::Page::Storage);
         assert_eq!(plain.size, [900., 700.]);
-        assert!(plain.maximized && plain.saved.is_some());
+        assert!(plain.maximized && !plain.osc52 && plain.saved.is_some());
+
+        let mut allow_osc52 = Saved::default();
+        allow_osc52.set_flag("terminal.osc52", true);
+        let mut disabled = Options::at(std::env::temp_dir());
+        disabled.osc52 = false;
+        disabled.launch.explicit_osc52 = true;
+        restore(&mut disabled, allow_osc52);
+        assert!(!disabled.osc52);
 
         let mut explicit = Options::at(std::env::temp_dir());
         explicit.launch.explicit_theme = true;

@@ -7,13 +7,14 @@
 //!   Enter that started it, because a shell prompt doesn't fill the screen.
 //! - A read is answered only when the user allows it, once per request. The clipboard can hold
 //!   passwords and tokens, and anything running in the tab, a remote host included, could ask.
-use super::input::TEXT_LIMIT;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Maximum bytes a program may write to the clipboard with OSC 52.
+pub const WRITE_LIMIT: usize = 1024 * 1024;
 /// How long after the program's input its clipboard write still counts.
 pub const GRACE: Duration = Duration::from_secs(3);
-/// How long a read waits for the user before it's dropped. Programs give up on their own.
+/// How long a read waits for the user before Pirogue answers empty and drops it.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The latest clipboard write a program requested.
@@ -21,7 +22,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct Write {
     /// When the write arrived from the PTY.
     pub at: Instant,
-    /// The text, or its length in bytes when it exceeds [`TEXT_LIMIT`].
+    /// The text, or its length in bytes when it exceeds [`WRITE_LIMIT`].
     pub text: Result<String, usize>,
 }
 
@@ -29,7 +30,7 @@ impl Write {
     pub fn new(text: String) -> Self {
         Self {
             at: Instant::now(),
-            text: if text.len() <= TEXT_LIMIT {
+            text: if text.len() <= WRITE_LIMIT {
                 Ok(text)
             } else {
                 Err(text.len())
@@ -72,7 +73,12 @@ impl Read {
     }
 
     pub fn expired(&self) -> bool {
-        self.at.elapsed() > READ_TIMEOUT
+        self.at.elapsed() >= READ_TIMEOUT
+    }
+
+    /// How much time remains before this read expires.
+    pub fn remaining(&self) -> Duration {
+        READ_TIMEOUT.saturating_sub(self.at.elapsed())
     }
 }
 
@@ -109,11 +115,12 @@ mod tests {
 
     #[test]
     fn oversized_writes_keep_only_their_length() {
-        let at = Write::new("x".repeat(TEXT_LIMIT));
-        assert_eq!(at.text.map(|t| t.len()), Ok(TEXT_LIMIT));
+        assert_eq!(WRITE_LIMIT, 1024 * 1024);
+        let at = Write::new("x".repeat(WRITE_LIMIT));
+        assert_eq!(at.text.map(|t| t.len()), Ok(WRITE_LIMIT));
         assert_eq!(
-            Write::new("x".repeat(TEXT_LIMIT + 1)).text,
-            Err(TEXT_LIMIT + 1)
+            Write::new("x".repeat(WRITE_LIMIT + 1)).text,
+            Err(WRITE_LIMIT + 1)
         );
     }
 
@@ -122,7 +129,9 @@ mod tests {
         let mut read = Read::new(Arc::new(|text| format!("\x1b]52;c;{text}\x07")));
         assert_eq!(read.reply("aGk="), b"\x1b]52;c;aGk=\x07");
         assert!(!read.expired());
+        assert!(read.remaining() > Duration::ZERO);
         read.at = Instant::now() - READ_TIMEOUT - Duration::from_millis(1);
         assert!(read.expired());
+        assert_eq!(read.remaining(), Duration::ZERO);
     }
 }

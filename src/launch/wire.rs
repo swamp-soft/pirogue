@@ -27,6 +27,7 @@ pub(super) struct Request {
     size: [f32; 2],
     native: bool,
     new_window: bool,
+    osc52: bool,
 }
 
 impl Request {
@@ -48,6 +49,7 @@ impl Request {
             size: o.size,
             native: o.native_frame,
             new_window: o.launch.new_window,
+            osc52: o.osc52,
         }
     }
     pub(super) fn decode(self) -> io::Result<(Options, Option<String>)> {
@@ -91,6 +93,8 @@ impl Request {
         o.size = self.size;
         o.native_frame = self.native;
         o.launch.new_window = self.new_window;
+        o.osc52 = self.osc52;
+        o.launch.explicit_osc52 = !self.osc52;
         if let Some(t) = self.theme {
             o.launch.explicit_theme = true;
             o.theme = Theme::parse(&t).ok_or_else(bad)?;
@@ -115,9 +119,18 @@ fn plain_path(p: &std::path::Path) -> bool {
 
 #[test]
 fn invalid_or_privileged_options_do_not_cross_the_wire() {
-    let opts = Options::at(std::env::current_dir().unwrap());
+    let mut opts = Options::at(std::env::current_dir().unwrap());
     let mut request = Request::capture(&opts);
-    assert!(request.decode().is_ok());
+    let (decoded, _) = request.decode().unwrap();
+    assert!(decoded.osc52);
+    opts.osc52 = false;
+    let raw_disabled = serde_json::to_vec(&Request::capture(&opts)).unwrap();
+    let (decoded, _) = serde_json::from_slice::<Request>(&raw_disabled)
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(!decoded.osc52 && decoded.launch.explicit_osc52);
+    opts.osc52 = true;
     request = Request::capture(&opts);
     request.title = Some("a\nspoof".into());
     assert!(request.decode().is_err());

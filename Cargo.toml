@@ -4,6 +4,11 @@ description = "A GPU-rendered terminal, worktree browser and local file viewer"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.93"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/swamp-soft/pirogue"
+readme = "README.md"
+keywords = ["terminal", "gpu", "file-browser", "search", "workbench"]
+categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [dependencies]

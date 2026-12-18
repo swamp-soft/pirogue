@@ -6,16 +6,16 @@ Each build gives you two programs. **`pirogue`** opens the desktop. **`piro`** r
 
 ## Choose a download
 
-Open **Actions → CI** in the private repository. Select the successful `main` run for the revision you want. Scroll to **Artifacts**. Downloads expire after seven days. If a download has expired, use the [source build](#build-from-source).
+Download the archive for your platform and its matching `.sha256` file from [GitHub Releases](https://github.com/swamp-soft/pirogue/releases), or use the [source build](#build-from-source).
 
-| Machine | Artifact |
+| Machine | Release archive |
 | --- | --- |
-| Mac with Apple Silicon | `pirogue-macOS-ARM64` |
-| Intel Mac | `pirogue-macOS-X64` |
-| Windows x64 | `pirogue-Windows-X64` |
-| Linux x86-64 | `pirogue-Linux-X64` |
+| Mac with Apple Silicon | `pirogue-v<version>-aarch64-apple-darwin.zip` |
+| Intel Mac | `pirogue-v<version>-x86_64-apple-darwin.zip` |
+| Windows x64 | `pirogue-v<version>-x86_64-pc-windows-msvc.zip` |
+| Linux x86-64 | `pirogue-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
 
-Unzip the Actions download once. The inner archive starts with `pirogue-v0.2.0-` and comes with a `.sha256` file. Run the commands below from the folder containing that pair. Compare the digest before extracting. A checksum detects corruption. Use a build from a source you trust.
+Place the archive and its `.sha256` file in the same folder and run the commands below there. Compare the digest before extracting. A checksum detects corruption. Use a build from a source you trust.
 
 ## Mac
 
@@ -28,7 +28,7 @@ shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" pirogue-preview
 
 Confirm the checksum printed **OK**. In Finder, drag **Pirogue.app** from the extracted folder into **Applications** or **Applications** under your home folder. Put both apps together there for Pirogue to find Hogwatch. Keep the command-line tool inside its bundle.
 
-These are private **ad hoc signed** test builds. They have no Developer ID signature or Apple notarization. If macOS blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
+Release bundles are **ad hoc signed** with no Developer ID signature or Apple notarization. If macOS blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
 
 To try the bundle in this terminal, set `app` to the location you chose. For a per-user installation start with `app="$HOME/Applications/Pirogue.app"`.
 
@@ -52,7 +52,7 @@ The PATH change lasts for this shell. Launch **Pirogue** from Finder to try the 
 
 ## Windows
 
-For a portable preview, use PowerShell in the download folder. Extract into an empty directory.
+For a portable setup, use PowerShell in the download folder. Extract into an empty directory.
 
 ```powershell
 $zip = 'pirogue-v0.2.0-x86_64-pc-windows-msvc.zip'
@@ -88,7 +88,7 @@ Use a current stable Rust toolchain with Cargo (Rust 1.93 or newer). Start at th
 | --- | --- |
 | macOS | Xcode Command Line Tools and a native Rust toolchain |
 | Windows | Visual Studio x64 C++ build tools, Windows SDK and Rust MSVC |
-| Linux | C compiler, linker and `pkg-config` |
+| Linux | C compiler, linker, `pkg-config`, and OpenGL/X11/Wayland headers (`libgl-dev`, `libx11-dev`, `libwayland-dev`, `libxkbcommon-dev`) |
 
 ```sh
 cargo test --locked --all-targets

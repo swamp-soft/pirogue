@@ -50,6 +50,7 @@ struct Tab {
     draft: Option<String>,
     ime: String,
     focus: bool,
+    osc52: bool,
 }
 
 impl Tab {
@@ -271,6 +272,8 @@ pub struct Tabs {
     points: f32,
     /// Show colours that apps choose themselves in the theme's colours.
     pub(super) themed: bool,
+    /// Allow gated OSC 52 clipboard writes and prompted reads in tabs.
+    pub(super) osc52: bool,
     /// Where a new split divides the window, as a fraction.
     split_at: f32,
     editor: Option<color::Editor>,
@@ -284,9 +287,14 @@ pub struct Tabs {
 impl Tabs {
     #[cfg(test)]
     pub fn new(ctx: &egui::Context, profile: Profile) -> Self {
-        Self::new_in(ctx, profile, ctx.viewport_id())
+        Self::new_in(ctx, profile, ctx.viewport_id(), true)
     }
-    pub fn new_in(ctx: &egui::Context, profile: Profile, window: egui::ViewportId) -> Self {
+    pub fn new_in(
+        ctx: &egui::Context,
+        profile: Profile,
+        window: egui::ViewportId,
+        osc52: bool,
+    ) -> Self {
         let (wake, rx) = crossbeam_channel::bounded(1);
         let surface = std::sync::Arc::new(std::sync::Mutex::new(window));
         let recipient = surface.clone();
@@ -315,6 +323,7 @@ impl Tabs {
             profile,
             points: 16.,
             themed: false,
+            osc52,
             split_at: 0.5,
             editor: None,
             closing: None,
@@ -328,6 +337,7 @@ impl Tabs {
         saved.set("terminal.points", self.points);
         saved.set("terminal.split", (self.split_at * 1000.).round() / 1000.);
         saved.set_flag("terminal.colors", self.themed);
+        saved.set_flag("terminal.osc52", self.osc52);
     }
     pub(in crate::ui) fn restore(&mut self, saved: &crate::ui::saved::Saved) {
         if let Some(points) = saved.number("terminal.points") {
@@ -337,6 +347,9 @@ impl Tabs {
             self.split_at = split.clamp(0.25, 0.75);
         }
         self.themed = saved.flag("terminal.colors").unwrap_or(false);
+        if let Some(osc52) = saved.flag("terminal.osc52") {
+            self.osc52 &= osc52;
+        }
     }
     pub fn reparent(&mut self, id: egui::ViewportId) {
         *self.surface.lock().unwrap() = id;
@@ -443,7 +456,14 @@ impl Tabs {
             self.error = Some("Close a session before opening more than 16 tabs.".into());
             return;
         }
-        let result = Terminal::new(profile, dir, self.grid, p.palette(), self.wake.clone());
+        let result = Terminal::new_with_osc52(
+            profile,
+            dir,
+            self.grid,
+            p.palette(),
+            self.wake.clone(),
+            self.osc52,
+        );
         self.add(
             result,
             dir,
@@ -461,7 +481,7 @@ impl Tabs {
             return;
         }
         let terminal = monitor::installed().and_then(|exe| {
-            Terminal::start(
+            Terminal::spawn(
                 &exe,
                 vec![
                     view.flag().to_owned(),
@@ -477,6 +497,8 @@ impl Tabs {
                 self.grid,
                 p.palette(),
                 self.wake.clone(),
+                None,
+                self.osc52,
             )
         });
         self.add(
@@ -527,8 +549,16 @@ impl Tabs {
                 .chars()
                 .take(22)
                 .collect();
-            let result =
-                Terminal::start(&exe, args, dir, self.grid, p.palette(), self.wake.clone());
+            let result = Terminal::spawn(
+                &exe,
+                args,
+                dir,
+                self.grid,
+                p.palette(),
+                self.wake.clone(),
+                None,
+                self.osc52,
+            );
             self.add(result, dir, Profile::System, None, name, None);
         } else {
             self.open(p, dir, self.profile, None);
@@ -586,6 +616,7 @@ impl Tabs {
                     draft,
                     ime: String::new(),
                     focus: false,
+                    osc52: self.osc52,
                 });
                 self.error = None;
                 self.choose(id);

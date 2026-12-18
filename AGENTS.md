@@ -36,14 +36,22 @@ test documents to source control.
 - `src/disk/` implements the compact index, duplicate detection, reviewed cleanup
   and platform recovery. `src/apps/` handles application inventory and handoffs.
 - `tools/package.py` and `tools/notices.py` build and check standalone archives.
+  `tools/crate_notices.py` is synced from Hogwatch (`packaging/crate_notices.py`);
+  when a dependency update triggers a missing-license error during packaging,
+  update `packaging/crate_notices.py` in Hogwatch first and pull it here with
+  `python3 tools/sync_themes.py ../hogwatch --sync`.
   `tools/installer.py` builds an optional suite from both release archives.
   `tools/bench.py` generates a disposable workload and checks the totals.
 
 ## Review requirements
 
-Keep terminal output, package records and filenames untrusted. Do not enable
-OSC 52, evaluate paths as shell fragments, execute registry uninstall strings,
-or allow a monitor to interpret paste or drag input as management shortcuts.
+Keep terminal output, package records and filenames untrusted. Never allow
+ungated OSC 52: keep program writes gated to 3 s after program-received input
+and capped at 1 MiB, keep dedicated Hogwatch tabs blocking both OSC 52 writes
+and reads, keep clipboard reads prompted (answering empty on deny or expiry),
+and preserve the `--no-osc52` opt-out. Do not evaluate paths as shell
+fragments, execute registry uninstall strings, or allow a monitor to interpret
+paste or drag input as management shortcuts.
 Keep CLI diagnostics on stderr, handle broken pipes and bound all new output.
 UI work belongs on a background worker when it can block the event loop.
 Avoid holding the terminal lock while rendering or decoding. Document every

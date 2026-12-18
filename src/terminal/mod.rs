@@ -302,8 +302,18 @@ impl Terminal {
         palette: Palette,
         wake: Sender<()>,
     ) -> io::Result<Self> {
+        Self::new_with_osc52(profile, dir, size, palette, wake, true)
+    }
+    pub fn new_with_osc52(
+        profile: Profile,
+        dir: &Path,
+        size: Size,
+        palette: Palette,
+        wake: Sender<()>,
+        osc52: bool,
+    ) -> io::Result<Self> {
         let (path, args) = profile.program()?;
-        Self::start(&path, args, dir, size, palette, wake)
+        Self::spawn(&path, args, dir, size, palette, wake, None, osc52)
     }
     /// Direct launch for callers supplying a trusted absolute executable path.
     /// Terminal text and file associations never enter this path.
@@ -315,7 +325,7 @@ impl Terminal {
         palette: Palette,
         wake: Sender<()>,
     ) -> io::Result<Self> {
-        Self::start_bound(path, args, dir, size, palette, wake, None)
+        Self::spawn(path, args, dir, size, palette, wake, None, true)
     }
 
     /// The two lane identifiers are injected into this PTY only. Process-global
@@ -328,6 +338,21 @@ impl Terminal {
         palette: Palette,
         wake: Sender<()>,
         lane: Option<&crate::lanes::Lease>,
+    ) -> io::Result<Self> {
+        Self::spawn(path, args, dir, size, palette, wake, lane, true)
+    }
+
+    /// Launch a trusted absolute executable path with explicit lane binding and OSC 52 policy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        path: &Path,
+        args: Vec<String>,
+        dir: &Path,
+        size: Size,
+        palette: Palette,
+        wake: Sender<()>,
+        lane: Option<&crate::lanes::Lease>,
+        osc52: bool,
     ) -> io::Result<Self> {
         if !path.is_absolute() || !dir.is_absolute() || !dir.is_dir() {
             return Err(invalid("Use an absolute program and working directory"));
@@ -382,7 +407,11 @@ impl Terminal {
             }
         }
         let proxy = Listener::new(wake, size, palette);
-        let state = Arc::new(FairMutex::new(Term::new(config(), &size, proxy.clone())));
+        let state = Arc::new(FairMutex::new(Term::new(
+            config(osc52),
+            &size,
+            proxy.clone(),
+        )));
         let pty = tty::new(&options, size.window(), 0)?;
         #[cfg(windows)]
         let child_pid = pty.child_watcher().pid().map(|pid| pid.get());
@@ -581,11 +610,16 @@ impl Terminal {
     }
 }
 
-/// Programs may ask to write or read the clipboard (OSC 52). The UI decides each request.
-fn config() -> Config {
+/// Programs may ask to write or read the clipboard (OSC 52) unless disabled.
+/// When enabled, the UI decides each request.
+fn config(osc52: bool) -> Config {
     Config {
         scrolling_history: 6_000,
-        osc52: Osc52::CopyPaste,
+        osc52: if osc52 {
+            Osc52::CopyPaste
+        } else {
+            Osc52::Disabled
+        },
         ..Config::default()
     }
 }
@@ -611,7 +645,7 @@ mod tests {
     }
 
     /// Everything the terminal state machine reports for `bytes` written by a program.
-    fn events(bytes: &[u8]) -> Vec<String> {
+    fn events(bytes: &[u8], osc52: bool) -> Vec<String> {
         #[derive(Clone, Default)]
         struct Recorder(Arc<Mutex<Vec<String>>>);
         impl EventListener for Recorder {
@@ -620,14 +654,14 @@ mod tests {
             }
         }
         let recorder = Recorder::default();
-        let mut term = Term::new(config(), &Size::new(80, 24, 8, 16), recorder.clone());
+        let mut term = Term::new(config(osc52), &Size::new(80, 24, 8, 16), recorder.clone());
         Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes);
         recorder.0.lock().unwrap().clone()
     }
 
     #[test]
     fn programs_can_ask_to_write_and_read_the_clipboard() {
-        let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07");
+        let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07", true);
         assert!(
             seen.contains(&"ClipboardStore(Clipboard, hi)".to_string()),
             "{seen:?}"
@@ -636,6 +670,12 @@ mod tests {
             seen.contains(&"ClipboardLoad(Clipboard)".to_string()),
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn osc52_disabled_ignores_clipboard_requests() {
+        let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07", false);
+        assert!(seen.is_empty(), "{seen:?}");
     }
 
     #[test]

@@ -24,7 +24,7 @@ GUIDES = ("docs/START.md", "docs/SESSIONS.md", "docs/LANES.md",
           "themes/README.md", "docs/REFERENCE.md")
 SUFFIX = ".exe" if WINDOWS else ""
 PROGRAMS = ("piro", "pirogue")
-DOCUMENTS = ("README.md", "SECURITY.md", "THIRD-PARTY-NOTICES.txt")
+DOCUMENTS = ("README.md", "SECURITY.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt")
 
 
 def output(*args, env=None):

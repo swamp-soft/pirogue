@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Verify release tag matches Cargo.toml version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, tomllib
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["package"]["version"]
+          expected = f"v{version}"
+          actual = os.environ["REF_NAME"]
+          if actual != expected:
+              raise SystemExit(f"Tag {actual!r} does not match Cargo.toml version {expected!r}")
+          print(f"Verified tag {actual} matches Cargo.toml")
+          PY
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check documentation and packaging helpers
+        run: python tools/check_docs.py
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test programs, PTYs and command-line workflows
+        run: cargo test --locked --all-targets --no-fail-fast
+      - name: Test live tab transfers, paste and close review
+        shell: bash
+        run: |
+          cargo build --locked --bin piro
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            export PIROGUE_TEST_CLI="$(cygpath -am target/debug/piro.exe)"
+          else
+            export PIROGUE_TEST_CLI="$PWD/target/debug/piro"
+          fi
+          cargo test --locked --bin pirogue desktop_pty -- --ignored --test-threads=1
+      - name: Test installer validation
+        run: python tools/test_installer.py
+      - name: Package and check the native binaries
+        run: python tools/package.py --output dist/candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pirogue-${{ runner.os }}-${{ runner.arch }}
+          path: dist/candidate/*
+          if-no-files-found: error
+
+  publish:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: pirogue-*
+          merge-multiple: true
+          path: dist
+      - name: Verify release checksums
+        working-directory: dist
+        run: |
+          ls -la
+          sha256sum -c *.sha256
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -21,6 +21,8 @@ pub struct Launch {
     explicit_page: bool,
     /// Set by --cwd or --open. The last Files folder applies only without one.
     explicit_root: bool,
+    /// Set by --no-osc52. Saved terminal.osc52 applies only without it.
+    explicit_osc52: bool,
 }
 impl Options {
     fn at(root: PathBuf) -> Self {
@@ -47,6 +49,7 @@ impl Options {
             position: None,
             maximized: false,
             native_frame: false,
+            osc52: true,
             saved: None,
             persist: false,
         }
@@ -89,6 +92,7 @@ pub struct Options {
     position: Option<egui::Pos2>,
     maximized: bool,
     native_frame: bool,
+    osc52: bool,
     /// Remembered preferences for this window's pages.
     saved: Option<ui::saved::Saved>,
     /// Save preferences on exit. Never for captures.
@@ -248,6 +252,10 @@ fn parse() -> io::Result<Options> {
                 }
             }
             "--native-frame" => options.native_frame = true,
+            "--no-osc52" => {
+                options.osc52 = false;
+                options.launch.explicit_osc52 = true;
+            }
             "--new-window" => options.launch.new_window = true,
             "--standalone" => options.launch.standalone = true,
             "--size" => {
@@ -396,6 +404,7 @@ fn start(worker: bool) -> io::Result<()> {
   --new-window     Open another window for live tab moves    Ctrl+Shift+N
   --standalone     Run an isolated instance
   --native-frame   Use the system title bar and borders
+  --no-osc52       Disable program clipboard writes and reads (OSC 52)
   --tab-color RRGGBB    Set the first tab color. Right-click any tab to edit it.
   --title LABEL    Name the window and first terminal tab (up to 48 characters)
   --profile piro|system   --split vertical|horizontal   -e PROGRAM [ARG...]

@@ -19,7 +19,7 @@ Name a build, give it a color, and drag its tab to your second monitor while it 
 
 ## First run
 
-**[Install for Windows, Linux or Mac](docs/START.md)** from a private CI build or compile the locked source. The Mac preview includes separate Apple Silicon and Intel builds. Pirogue leaves your default shell alone.
+**[Install for Windows, Linux or Mac](docs/START.md)** from [GitHub Releases](https://github.com/swamp-soft/pirogue/releases) or compile the locked source. macOS releases include separate Apple Silicon and Intel builds. Pirogue leaves your default shell alone.
 
 With both commands on your path, try this from a project folder.
 
@@ -66,4 +66,6 @@ pirogue --title "Review" --tab-color EFA55C
 cargo build --locked --release --bins
 ```
 
-Both programs land in `target/release`. [Build prerequisites](docs/START.md) cover all three platforms. The [contributor guide](AGENTS.md) explains the module boundaries, safety checks and optional live terminal tests.
+Both programs land in `target/release`. [Build prerequisites](docs/START.md) cover all three platforms. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor guide](AGENTS.md) for module boundaries, safety checks and optional live terminal tests, and [SECURITY.md](SECURITY.md) for the security model and vulnerability reporting.
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

@@ -9,7 +9,7 @@
 This section covers the optional Windows and Linux suite installers. For standalone downloads and Mac bundles, see [First run](START.md).
 
 Use trusted packages and compare the SHA-256 digest before running a setup file.
-The local preview is unsigned. The standard installer includes both desktops and
+Release installers are currently unsigned. The standard installer includes both desktops and
 both console programs. It does not install drivers or an elevated provider.
 
 **Windows x64.** Run the suite MSI as your normal account. Open Pirogue or Hogwatch
@@ -173,12 +173,16 @@ workspace to inspect it. You can also drag a file from the browser to the Termin
 
 An app that captures the mouse can select text itself. Claude Code's full-screen view
 copies its selection when you finish a drag, also over SSH, and `/copy` works there too.
-Pirogue accepts a program's clipboard write only within three seconds of input the program
+Pirogue accepts a program's clipboard write (up to 1 MiB) only within three seconds of input the program
 received: a click or drag it captured, or a key press while it fills the screen. A program
 that asks to read the clipboard waits for you to choose **Allow once** or **Deny** in its
-tab. On Windows, the console host passes clipboard writes through but not reads, so
-programs there can copy but can't ask to read. The status bar reports each write and read.
-Otherwise, hold Shift to select with Pirogue. Pastes, clipboard writes and reads are limited to 64 MiB each. The paste review
+tab; an unanswered read expires with an empty reply. Dedicated Hogwatch tabs block both
+clipboard writes and reads. Pass `--no-osc52` (or set `terminal.osc52` to `0` in
+`desktop\state-v1.txt`) to disable OSC 52 clipboard writes and reads completely. On Windows,
+the console host passes clipboard writes through but not reads, so programs there can copy
+but can't ask to read. The status bar reports each write and read.
+Otherwise, hold Shift to select with Pirogue. Manual pastes and allowed clipboard reads are
+limited to 64 MiB each, and OSC 52 program writes are limited to 1 MiB. The paste review
 shows the first 200 lines.
 Pirogue starts with bayou. The list goes bayou, airceo, then the seven presets shared with Hogwatch. The logo and window icon take airceo's colors only in that theme. For OLED shift settings and custom palettes, see the [theme guide](../themes/README.md).
 
@@ -196,7 +200,7 @@ it had when Pirogue last closed. It also restores the Files folder, sort and
 **Hidden** setting, the preview width, the Storage sort and view, the terminal
 text size and where a new split divides the window. A remembered position is
 used on Windows, and only while it is on a connected monitor. Storage reopens on its list of
-volumes rather than scanning again. `--theme`, `--size`, `--cwd`, `--open` and
+volumes rather than scanning again. `--theme`, `--size`, `--cwd`, `--open`, `--no-osc52` and
 any page or command option take precedence. Preferences live in
 `desktop\state-v1.txt` in the Pirogue state folder (`%LOCALAPPDATA%\Pirogue` on
 Windows, `~/.local/state/pirogue` on Linux and macOS). Delete the file to start
@@ -310,7 +314,7 @@ piro clean --json
 ```
 
 **Search.** Literal matching is the default. The desktop Search page starts with
-**Match case** off; `piro search` matches case unless you add `-i`. Add `-r` for a regular expression, `-i`
+**Match case** off; `piro grep` and `piro find` match case unless you add `-i`. Add `-r` for a regular expression, `-i`
 for case folding, `--hidden` to include hidden paths, or `--no-ignore` to bypass ignore
 rules. `--` ends option parsing. Each matching line produces a single hit with
 one-based line and byte column. The default cap is 1,000 hits and 128 MiB per file.

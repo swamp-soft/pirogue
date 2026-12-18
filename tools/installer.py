@@ -21,9 +21,9 @@ import zipfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
-DOCS = ("README.md", "THIRD-PARTY-NOTICES.txt")
+DOCS = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.txt")
 PIROGUE = (*DOCS, "SECURITY.md", "pirogue", "piro")
-HOGWATCH = (*DOCS, "CHANGELOG.md", "LICENSE", "agents/AGENTS.md", "themes/README.md",
+HOGWATCH = (*DOCS, "CHANGELOG.md", "agents/AGENTS.md", "themes/README.md",
             "themes/template.ini", "hogwatch.png", "hogwatch", "hogwatch-tui")
 PROGRAMS = ("pirogue", "piro", "hogwatch", "hogwatch-tui")
 HELPER = "sensor-helper/hogwatch-sensors.exe"

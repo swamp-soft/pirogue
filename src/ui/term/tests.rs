@@ -22,18 +22,29 @@ impl<'a> Harness<'a> {
     }
 
     pub(super) fn program(root: &'a Path, exe: &Path, args: Vec<String>) -> Self {
+        Self::program_with_osc52(root, exe, args, true)
+    }
+
+    pub(super) fn program_with_osc52(
+        root: &'a Path,
+        exe: &Path,
+        args: Vec<String>,
+        osc52: bool,
+    ) -> Self {
         pirogue::initialize_process().unwrap();
         let ctx = Context::default();
         style::fonts(&ctx);
         Theme::BAYOU.apply(&ctx);
-        let mut tabs = Tabs::new(&ctx, Profile::Piro);
-        let term = Terminal::start(
+        let mut tabs = Tabs::new_in(&ctx, Profile::Piro, ctx.viewport_id(), osc52);
+        let term = Terminal::spawn(
             exe,
             args,
             root,
             tabs.grid,
             Theme::BAYOU.paint().palette(),
             tabs.wake.clone(),
+            None,
+            osc52,
         );
         tabs.add(term, root, Profile::Piro, None, "Piro".into(), None);
         assert!(tabs.error.is_none(), "{:?}", tabs.error);
@@ -243,6 +254,132 @@ fn a_clipboard_read_is_answered_only_as_the_user_decides() {
             assert_eq!(status, "Denied the program's clipboard read");
         }
     }
+}
+
+/// Dedicated Hogwatch monitor tabs block OSC 52 clipboard writes even after captured clicks.
+#[cfg(unix)]
+#[test]
+fn hogwatch_tab_blocks_osc52_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = concat!(
+        "printf '\\033[?1000h\\033[?1006h'; ",
+        "dd bs=1 count=1 >/dev/null 2>&1; ",
+        "printf '\\033]52;c;aGk=\\007'",
+    );
+    let mut h = raw_program(dir.path(), script);
+    h.wait("mouse capture", |t| {
+        t.display.mode.contains(TermMode::MOUSE_REPORT_CLICK)
+    });
+    h.tabs.tabs[0].monitor = Some(Monitor::Agents);
+    let mut copied = Vec::new();
+    let at = pos2(500., 300.);
+    for event in [Event::PointerMoved(at), button(at, true), button(at, false)] {
+        let out = h.send(event);
+        copied.extend(
+            out.platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                }),
+        );
+    }
+    let (copied, status) = clipboard_outcome(&mut h, copied);
+    assert!(copied.is_empty(), "{copied:?}");
+    assert_eq!(status, "Blocked a clipboard write in a Hogwatch tab");
+}
+
+/// When OSC 52 is disabled (--no-osc52), neither clipboard writes nor reads reach the UI.
+#[cfg(unix)]
+#[test]
+fn osc52_disabled_blocks_clipboard_writes_and_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = concat!(
+        "stty raw -echo; printf '\\033[?1049hready'; ",
+        "dd bs=1 count=1 >/dev/null 2>&1; ",
+        "printf '\\033]52;c;aGk=\\007\\033]52;c;?\\007done'; sleep 30",
+    );
+    let mut h = Harness::program_with_osc52(
+        dir.path(),
+        Path::new("/bin/sh"),
+        vec!["-c".into(), script.into()],
+        false,
+    );
+    h.wait("ready", |t| t.display.text().contains("ready"));
+    let mut copied = Vec::new();
+    let out = h.send(Event::Text("x".into()));
+    copied.extend(
+        out.platform_output
+            .commands
+            .into_iter()
+            .filter_map(|c| match c {
+                OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            }),
+    );
+    let start = Instant::now();
+    while !h.tabs.tabs[0].term.display.text().contains("done") {
+        let out = h.frame(vec![], vec![]);
+        copied.extend(
+            out.platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                }),
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waiting for done"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(copied.is_empty(), "{copied:?}");
+    assert!(!h.tabs.tabs[0].read_pending());
+    assert!(h.tabs.tabs[0].clipboard.status().is_none());
+}
+
+/// An expired clipboard read answers empty so waiting programs do not hang.
+#[cfg(unix)]
+#[test]
+fn expired_clipboard_read_answers_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "printf '\\033]52;c;?\\007'; dd bs=1 count=8 2>/dev/null | tr '\\033\\007' EB";
+    let mut h = raw_program(dir.path(), script);
+    let start = Instant::now();
+    while !h.tabs.tabs[0].read_pending() {
+        h.frame(vec![], vec![]);
+        assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.tabs.tabs[0].expire_read();
+    h.frame(vec![], vec![]);
+    assert!(!h.tabs.tabs[0].read_pending());
+    assert!(h.tabs.status(true).contains("expired"));
+    h.wait("empty reply", |t| t.display.text().contains("E]52;c;B"));
+}
+
+#[test]
+fn tabs_remember_and_restore_osc52_preference() {
+    let ctx = Context::default();
+    let mut tabs = Tabs::new_in(&ctx, Profile::Piro, ctx.viewport_id(), true);
+    let mut saved = crate::ui::saved::Saved::default();
+    tabs.remember(&mut saved);
+    assert_eq!(saved.flag("terminal.osc52"), Some(true));
+
+    saved.set_flag("terminal.osc52", false);
+    tabs.restore(&saved);
+    assert!(!tabs.osc52);
+    tabs.remember(&mut saved);
+    assert_eq!(saved.flag("terminal.osc52"), Some(false));
+
+    // Explicit --no-osc52 (false) is never re-enabled by a saved true preference.
+    let mut disabled = Tabs::new_in(&ctx, Profile::Piro, ctx.viewport_id(), false);
+    saved.set_flag("terminal.osc52", true);
+    disabled.restore(&saved);
+    assert!(!disabled.osc52);
 }
 
 pub(super) fn button(pos: Pos2, pressed: bool) -> Event {

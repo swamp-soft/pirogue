@@ -339,12 +339,13 @@ impl Tabs {
         let wake = self.wake.clone();
         let size = self.grid;
         let palette = p.palette();
+        let osc52 = self.osc52;
         self.board.error = None;
         self.board.launch = Some(Job::start("launch-lane", move |control| {
             let (path, args) = entry.lane.program()?;
             control.check()?;
             let lease = Store::local()?.begin(&entry)?;
-            let term = match Terminal::start_bound(
+            let term = match Terminal::spawn(
                 &path,
                 args,
                 &entry.lane.cwd,
@@ -352,6 +353,7 @@ impl Tabs {
                 palette,
                 wake,
                 Some(&lease),
+                osc52,
             ) {
                 Ok(t) => t,
                 Err(e) => {

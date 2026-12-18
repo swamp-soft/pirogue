@@ -132,7 +132,7 @@ impl Workbench {
             browser: browser::Browser::default(),
             find: find::Find::default(),
             storage: storage::Storage::default(),
-            terminals: term::Tabs::new_in(ctx, opts.profile, window),
+            terminals: term::Tabs::new_in(ctx, opts.profile, window, opts.osc52),
             files_root: opts.root.clone(),
             geometry: saved::Geometry::opening(
                 opts.size,
@@ -270,8 +270,9 @@ impl Workbench {
             bar.bottom() - 0.5,
             egui::Stroke::new(1_f32, p.line),
         );
-        let closable = !self.storage.busy() && !self.browser.busy();
-        chrome::title_bar(ui, bar, ink, closable, |ui, r| {
+        let close_disabled = (self.storage.busy() || self.browser.busy())
+            .then_some("Wait for the storage operation to finish");
+        chrome::title_bar(ui, bar, ink, close_disabled, |ui, r| {
             let cy = r.center().y;
             let size = r.width();
             let mark = Rect::from_center_size(pos2(r.left() + 25., cy), vec2(26., 26.));
@@ -988,6 +989,7 @@ mod header_tests {
             qa_close: false,
             size: [900., 540.],
             native_frame: false,
+            osc52: true,
             position: None,
             maximized: false,
             saved: None,

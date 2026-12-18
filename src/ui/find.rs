@@ -30,8 +30,8 @@ pub struct Find {
     cancelled: bool,
 }
 impl Default for Find {
-    /// The page starts case-insensitive, like Explorer and most editors. `piro search` keeps
-    /// ripgrep's case-sensitive default and its `-i`.
+    /// The page starts case-insensitive, like Explorer and most editors. `piro grep` and
+    /// `piro find` keep ripgrep's case-sensitive default and its `-i`.
     fn default() -> Self {
         Self {
             root: PathBuf::new(),

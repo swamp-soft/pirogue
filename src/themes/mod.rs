@@ -54,7 +54,7 @@ fn bayou() -> Theme {
     }
 }
 
-/// Graphite with the neon blue and violet of a backlit keyboard, made for Annie. Pirogue
+/// Graphite with the neon blue and violet of a backlit keyboard. Pirogue
 /// takes its main accent from `gpu`, so blue sits there and teal in `cpu`.
 fn airceo() -> Theme {
     let c = |n: u32| Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
