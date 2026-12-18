@@ -15,7 +15,22 @@
 
 </div>
 
-Name a build, give it a color, and drag its tab to your second monitor while it runs. Open **Lanes** to see which session needs you. Search the worktree, read a diff or inspect disk usage without leaving the window.
+Name a build, give it a color, and drag its tab to your second monitor while it runs. Open **Lanes** to see which session needs you. Search the worktree, preview a PDF or find what filled the disk without leaving the window.
+
+## What's inside
+
+| | |
+| --- | --- |
+| **Terminal** | Tabs, split panes and several windows. A tab keeps running as you move it between them. Ctrl+click a file path in a program's output to open it. |
+| **Lanes** | Saved workspaces for agents and shells, with a resume ID, progress signals and live resource use from Hogwatch. |
+| **Files** | Previews for Markdown, source, Word, ODT and RTF text, PDF, images, 3D models and silent video. |
+| **Search** | Full-text search with regular expressions and ignore rules. |
+| **Storage** | A treemap of any folder, with largest files, old files and duplicates. Cleanup shows every file first and moves it to the Recycle Bin, Trash or Pirogue Recovery, where you can restore it. |
+| **Apps** | Installed apps by reported and measured size, with install, update and last-use dates where the system records them. |
+| **Screenshots** | Paste one into Claude Code, Codex or agy. A plain shell gets a path to the image. |
+| **Copy over SSH** | Remote programs can copy to your clipboard with OSC 52, only just after you use them. Reading the clipboard asks first. |
+| **Piro shell** | A small shell with history search, pipelines and `cd hog` jumps to folders you've visited. Your own shell works too. |
+| **Themes** | Nine built-in palettes, eight of them shared with Hogwatch, plus your own `.ini` files and OLED pixel shifting. |
 
 ## First run
 
@@ -59,6 +74,18 @@ pirogue --title "Review" --tab-color EFA55C
 | Review cache cleanup or restore a file | [Cleanup and recovery](docs/REFERENCE.md#cleanup-and-recovery) · [Safety model](SECURITY.md) |
 
 **Running a long job?** Closing a live terminal can stop its processes. Pirogue asks before disconnecting. Keep unattended jobs in a supervisor your workflow trusts. Moving a tab within a workbench keeps the original process running.
+
+## How fast it is
+
+Measured on an Apple M3 Pro.
+
+| Task | Pirogue | Compared with |
+| --- | --- | --- |
+| Search 6,144 small files | `piro grep` 49 ms | ripgrep 49 ms |
+| Search 128 MiB | `piro grep` 10 ms | ripgrep 9 ms |
+| Size a folder of 162,306 files | `piro disk` 0.35 s | `du -sk` 0.52 s |
+
+To repeat the search test, run `python3 tools/bench.py PATH_TO_PIRO --compare` from the source folder.
 
 ## Build from source
 

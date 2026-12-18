@@ -22,13 +22,19 @@ Place the archive and its `.sha256` file in the same folder and run the commands
 Check **Apple menu → About This Mac** for the chip. In Terminal, choose the matching archive. The example uses Apple Silicon. For Intel replace `aarch64` with `x86_64`.
 
 ```sh
-archive=pirogue-v0.2.0-aarch64-apple-darwin.zip
+archive=pirogue-v0.3.0-aarch64-apple-darwin.zip
 shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" pirogue-preview
 ```
 
 Confirm the checksum printed **OK**. In Finder, drag **Pirogue.app** from the extracted folder into **Applications** or **Applications** under your home folder. Put both apps together there for Pirogue to find Hogwatch. Keep the command-line tool inside its bundle.
 
-Release bundles are **ad hoc signed** with no Developer ID signature or Apple notarization. If macOS blocks a download, use the [source build](#build-from-source). Keep system security settings enabled.
+Release bundles are **ad hoc signed** without a Developer ID signature or Apple notarization, so macOS blocks the first launch of a downloaded copy. Once the checksum matches:
+
+1. Open **Pirogue** from Finder and dismiss the warning.
+2. Go to **System Settings → Privacy & Security** and choose **Open Anyway** beside the message about Pirogue. The button stays for about an hour after the blocked launch.
+3. Confirm with your password.
+
+This allows Pirogue only. Leave Gatekeeper on for everything else. To avoid the step, use the [source build](#build-from-source).
 
 To try the bundle in this terminal, set `app` to the location you chose. For a per-user installation start with `app="$HOME/Applications/Pirogue.app"`.
 
@@ -55,7 +61,7 @@ The PATH change lasts for this shell. Launch **Pirogue** from Finder to try the 
 For a portable setup, use PowerShell in the download folder. Extract into an empty directory.
 
 ```powershell
-$zip = 'pirogue-v0.2.0-x86_64-pc-windows-msvc.zip'
+$zip = 'pirogue-v0.3.0-x86_64-pc-windows-msvc.zip'
 $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw 'Digest mismatch' }
 Expand-Archive -LiteralPath $zip -DestinationPath .\pirogue-preview
@@ -71,7 +77,7 @@ If you have the optional suite MSI, close the suite after your jobs finish, then
 Use a glibc-based x86-64 distribution. The desktop needs OpenGL and X11 or Wayland. Use `piro shell` on a headless machine.
 
 ```sh
-archive=pirogue-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+archive=pirogue-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
 sha256sum -c "$archive.sha256" && mkdir pirogue-preview && tar xzf "$archive" -C pirogue-preview
 cd pirogue-preview
 ./piro --version
