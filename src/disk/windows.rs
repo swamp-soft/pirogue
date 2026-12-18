@@ -84,8 +84,8 @@ pub(super) fn file_info(file: &File) -> io::Result<(u64, Stamp, u64)> {
             size_of::<FILE_STANDARD_INFO>() as u32,
         )?;
     }
-    if stat.Directory
-        || stat.DeletePending
+    if stat.Directory != 0
+        || stat.DeletePending != 0
         || basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
     {
         return Err(invalid("Expected a stable regular file"));

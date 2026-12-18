@@ -293,7 +293,7 @@ fn purge_one(root: &Path, item: &Saved) -> io::Result<()> {
     {
         return Err(invalid("Payload is outside the expected recovery entry"));
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: this is the same verified, exclusively held payload. Only the
     // fixed-size initialized structure is read during the synchronous call.
     unsafe {

@@ -134,7 +134,7 @@ pub(super) fn recycle_blocked(path: &Path) -> Option<&'static str> {
 }
 
 fn shell_error(e: windows::core::Error) -> io::Error {
-    if e.code() == E_ABORT || e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+    if e.code() == E_ABORT || e.code() == ERROR_CANCELLED.to_hresult() {
         io::Error::other(DECLINED)
     } else {
         io::Error::other(format!("Windows could not recycle this file. {e}"))
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn declined_operations_do_not_expose_opaque_hresult_errors() {
-        for hr in [E_ABORT, HRESULT::from_win32(ERROR_CANCELLED.0)] {
+        for hr in [E_ABORT, ERROR_CANCELLED.to_hresult()] {
             assert_eq!(shell_error(hr.into()).to_string(), DECLINED);
         }
     }

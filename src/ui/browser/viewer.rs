@@ -9,7 +9,7 @@ use crate::ui::{
     widgets::{self as w, Tone},
 };
 use eframe::egui::{self, Align, Key, Layout, Rect, Sense, Ui, Vec2, pos2, vec2};
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3, camera::rh::proj::opengl};
 use pirogue::{
     files::{bytes, clean, counted, label},
     job::Job,
@@ -132,7 +132,7 @@ impl Camera {
 
     fn projection(&self, r: Rect, coverage: &[Vec3]) -> (Mat4, Mat3) {
         let aspect = r.width() / r.height().max(1.);
-        let clip = Mat4::perspective_rh_gl(38_f32.to_radians(), aspect, 0.1, 16.);
+        let clip = opengl::perspective(38_f32.to_radians(), aspect, 0.1, 16.);
         let view = Mat4::from_translation(Vec3::new(0., 0., -3.65));
         let rotation = Quat::from_rotation_x(self.pitch) * Quat::from_rotation_y(self.yaw);
         let transform = clip * view * Mat4::from_quat(rotation);
