@@ -22,7 +22,7 @@ time = { version = "0.3", features = ["local-offset", "formatting", "macros", "p
 alacritty_terminal = { version = "0.26.0", default-features = false }
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 getrandom = "0.4"
-glam = "0.30"
+glam = "0.34"
 hayro = "0.10.0"
 ignore = "0.4.35"
 interprocess = { version = "2.4.11", default-features = false }
