@@ -20,7 +20,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 crossbeam-channel = "0.5"
 time = { version = "0.3", features = ["local-offset", "formatting", "macros", "parsing"] }
 alacritty_terminal = { version = "0.26.0", default-features = false }
-eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.35.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 getrandom = "0.4"
 glam = "0.30"
 hayro = "0.10.0"
