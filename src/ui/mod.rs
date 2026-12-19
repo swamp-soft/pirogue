@@ -858,6 +858,9 @@ pub fn app_icon(theme: Theme) -> egui::IconData {
 }
 
 #[cfg(test)]
+mod keyboard_tests;
+
+#[cfg(test)]
 mod header_tests {
     use super::*;
     use egui::{Context, Event, PointerButton, Pos2, RawInput, ViewportId};

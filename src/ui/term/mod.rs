@@ -76,6 +76,7 @@ impl Tab {
     ) {
         let focused =
             active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
+        let had_focus = self.focus;
         self.focus(focused);
         self.poll_paste(ui.ctx(), focused);
         self.program_clipboard(ui.ctx());
@@ -119,10 +120,11 @@ impl Tab {
             self.paste(&s);
         }
         let response = ui.interact(rect, ui.scope_id().with(self.id), Sense::click_and_drag());
-        // Tab belongs to the program. Without this, egui moves its own focus to a button, which
-        // then takes the next Enter. Only the browser demo does this so far.
-        if focused && cfg!(target_arch = "wasm32") {
-            ui.memory_mut(|m| {
+        // Tab belongs to the program. Without this, egui moves its own focus to a button, and that
+        // button takes the next Enter or Space. egui drops the focus under a dialog by itself, but
+        // not under a menu, which needs the same keys.
+        ui.memory_mut(|m| {
+            if focused {
                 m.request_focus(response.id);
                 m.set_focus_lock_filter(
                     response.id,
@@ -133,8 +135,10 @@ impl Tab {
                         escape: true,
                     },
                 );
-            });
-        }
+            } else if had_focus {
+                m.surrender_focus(response.id);
+            }
+        });
         self.interact(
             ui,
             Surface {
@@ -446,6 +450,12 @@ impl Tabs {
             tab.term.size().rows,
             self.points
         )
+    }
+    /// What the active session shows.
+    #[cfg(test)]
+    pub fn text(&self) -> String {
+        let tab = self.tabs.iter().find(|t| t.id == self.active);
+        tab.map(|t| t.term.display.text()).unwrap_or_default()
     }
     pub fn hidden(&mut self) {
         for t in &mut self.tabs {
