@@ -1,11 +1,15 @@
 //! File paths under the pointer in terminal text, resolved against the folders
 //! the tab's programs are working in. Program output is untrusted: a link only
 //! ever names an existing local file or folder for Pirogue's own viewer. It
-//! never runs, launches or follows anything, and network paths are ignored so
-//! a lookup cannot stall on a remote share.
+//! never runs, launches or follows anything. On Windows, share and device paths
+//! are refused before any disk access; elsewhere a lookup can still block on a
+//! remote mount, so resolution runs on a worker that checks a stop token
+//! between disk accesses.
 use crate::files::absolute;
 use crate::fs;
+use crate::job::Control;
 use alacritty_terminal::term::cell::{Cell, Flags};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// A piece of one terminal row that may name a file, by column span.
@@ -187,9 +191,11 @@ fn doubled(text: &str) -> bool {
     matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
 }
 
-/// Whether a path stays on this machine's drives. On Windows a share, device or
-/// `\\?\` form other than a drive letter is refused before any disk access, so a
-/// hover can never reach the network.
+/// Whether a path is refused before any disk access. On Windows, UNC shares,
+/// devices and `\\?\` forms other than a drive letter are refused here. A drive
+/// letter can still be a mapped network drive, and on other systems remote
+/// mounts are not refused lexically, so resolution also runs on a worker that
+/// checks a stop token between disk accesses.
 pub(crate) fn local(path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -246,9 +252,17 @@ fn percent_decode(s: &str) -> Option<String> {
 
 /// The first candidate that names an existing file or folder, relative paths
 /// tried against each base in order. A link itself only opens a folder target;
-/// links to files stay excluded from preview, as in Files.
-pub fn resolve(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate, Target)> {
+/// links to files stay excluded from preview, as in Files. `ctl` is checked
+/// between disk accesses, so a cancelled lookup stops at the next boundary
+/// instead of walking every candidate; an access already in flight finishes
+/// first, and a slow or remote mount can still hold that one call.
+pub fn resolve(
+    candidates: &[Candidate],
+    bases: &[PathBuf],
+    ctl: &Control,
+) -> io::Result<Option<(Candidate, Target)>> {
     for c in candidates {
+        ctl.check()?;
         let Some(named) = expand(&c.text) else {
             continue;
         };
@@ -260,12 +274,13 @@ pub fn resolve(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate
             continue;
         };
         for path in tries {
+            ctl.check()?;
             if let Some(target) = check(&path, c.line) {
-                return Some((c.clone(), target));
+                return Ok(Some((c.clone(), target)));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// `./x` and `~/x` with what follows still relative, so neither prefix can hide a share
@@ -348,6 +363,11 @@ mod tests {
             .collect()
     }
 
+    /// Resolve with a token that is never cancelled.
+    fn resolve_all(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate, Target)> {
+        resolve(candidates, bases, &Control::default()).unwrap()
+    }
+
     #[test]
     fn agent_tool_lines_yield_the_path_inside_the_brackets() {
         let line = "● Update(src\\example\\Program.cs)";
@@ -391,7 +411,7 @@ mod tests {
         fs::create_dir_all(b.path().join("docs")).unwrap();
         fs::write(b.path().join("docs/plan.md"), "# plan").unwrap();
         let line = "Write(docs/plan.md:3)";
-        let found = resolve(
+        let found = resolve_all(
             &candidates(&row(line), 8),
             &[a.path().to_owned(), b.path().to_owned()],
         )
@@ -402,15 +422,28 @@ mod tests {
             found.1.path,
             fs::canonicalize(b.path().join("docs/plan.md")).unwrap()
         );
-        let folder = resolve(&candidates(&row("cd docs/"), 4), &[b.path().to_owned()]).unwrap();
+        let folder = resolve_all(&candidates(&row("cd docs/"), 4), &[b.path().to_owned()]).unwrap();
         assert!(folder.1.folder);
         assert!(
-            resolve(
+            resolve_all(
                 &candidates(&row("docs/missing.md"), 3),
                 &[b.path().to_owned()]
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_cancelled_lookup_stops_before_resolving() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("plan.md"), "# plan").unwrap();
+        let bases = [dir.path().to_owned()];
+        let ctl = Control::default();
+        ctl.cancel();
+        let err = resolve(&candidates(&row("open plan.md"), 7), &bases, &ctl).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        // The same link still resolves with a live token.
+        assert!(resolve_all(&candidates(&row("open plan.md"), 7), &bases).is_some());
     }
 
     #[test]
@@ -472,7 +505,7 @@ mod tests {
             line: None,
         };
         assert!(check(Path::new(r"\\server\share\x.md"), None).is_none());
-        assert!(resolve(&[c], &[PathBuf::from(r"\\server\share")]).is_none());
+        assert!(resolve_all(&[c], &[PathBuf::from(r"\\server\share")]).is_none());
     }
 
     #[test]
@@ -499,8 +532,8 @@ mod tests {
             return;
         }
         let base = [dir.path().to_owned()];
-        assert!(resolve(&candidates(&row("open link.md"), 7), &base).is_none());
-        let folder = resolve(&candidates(&row("cd docs-link/"), 5), &base).unwrap();
+        assert!(resolve_all(&candidates(&row("open link.md"), 7), &base).is_none());
+        let folder = resolve_all(&candidates(&row("cd docs-link/"), 5), &base).unwrap();
         assert!(folder.1.folder);
         assert_eq!(
             folder.1.path,

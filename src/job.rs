@@ -115,4 +115,28 @@ mod tests {
         drop(job);
         assert_eq!(ctl.check().unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
+
+    #[test]
+    fn a_worker_that_checks_the_token_reports_cancellation() {
+        let job = Job::start("test", |ctl| -> io::Result<()> {
+            loop {
+                ctl.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        job.control.cancel();
+        let mut slot = Some(job);
+        let mut reported = None;
+        for _ in 0..1000 {
+            if let Some(result) = Job::poll(&mut slot) {
+                reported = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = reported
+            .expect("the worker did not report back")
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    }
 }

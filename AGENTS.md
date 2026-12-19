@@ -72,7 +72,7 @@ Run on Windows x64, Linux x86-64 and macOS on Apple Silicon and Intel. Rust 1.95
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release --bins
 python3 tools/check_docs.py

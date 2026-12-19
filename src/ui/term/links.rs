@@ -1,6 +1,8 @@
 //! Ctrl+click a file path in any program's output to open it in Files.
 //! Detection is pure; the disk and process lookups run on a worker so a slow
-//! drive never stalls painting.
+//! drive never stalls painting. One worker runs per tab: a stale lookup is
+//! cancelled and reaped before its replacement starts, so hover work stays
+//! bounded even when a lookup blocks on a slow or remote mount.
 use super::Tab;
 use eframe::egui::{self, Pos2, Rect, Stroke, Vec2};
 use pirogue::{
@@ -11,15 +13,20 @@ use pirogue::{
         working_dirs,
     },
 };
-use std::{path::PathBuf, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
 
 type Found = Option<(Candidate, Target)>;
+type Key = (usize, Vec<Candidate>);
 
 #[derive(Default)]
 pub(super) struct Links {
-    /// The row and candidates being resolved or last resolved under the pointer.
-    key: Option<(usize, Vec<Candidate>)>,
+    /// The row and candidates the pointer currently requests.
+    key: Option<Key>,
+    /// The one in-flight lookup, and the key it was started for. A stale worker
+    /// is cancelled, not dropped: its slot is reaped before a replacement
+    /// starts, so a tab never runs two hover lookups at once.
     job: Option<Job<Found>>,
+    job_key: Option<Key>,
     found: Option<(usize, Candidate, Target)>,
     /// A link the user opened, waiting for the workbench to take it.
     pub open: Option<Target>,
@@ -27,9 +34,7 @@ pub(super) struct Links {
 
 impl Links {
     pub(super) fn clear(&mut self) {
-        self.key = None;
-        self.job = None;
-        self.found = None;
+        self.request(None);
     }
     /// The resolved link at a cell, if the pointer is over one.
     pub fn at(&self, row: usize, col: usize) -> Option<&Target> {
@@ -38,53 +43,92 @@ impl Links {
             .filter(|(r, c, _)| *r == row && (c.start..c.end).contains(&col))
             .map(|(_, _, t)| t)
     }
+    /// Collect a finished worker, if any. Its answer counts only while the
+    /// pointer still requests the key it was started for. Stale answers are
+    /// discarded. Cancelled lookups may be retried; other failures leave the
+    /// current key marked as answered to avoid a retry loop. An answer for the
+    /// current key, including "no link", marks it resolved so it is not retried
+    /// every frame.
+    fn reap(&mut self) {
+        let Some(result) = Job::poll(&mut self.job) else {
+            return;
+        };
+        let current = self.key.is_some() && self.job_key == self.key;
+        match result {
+            Ok(found) if current => {
+                self.found = match (found, &self.key) {
+                    (Some((c, t)), Some((row, _))) => Some((*row, c, t)),
+                    _ => None,
+                };
+            }
+            Ok(_) => {
+                self.found = None;
+                self.job_key = None;
+            }
+            Err(e) => {
+                self.found = None;
+                if e.kind() == io::ErrorKind::Interrupted {
+                    // Cancelled: the key may be looked up again.
+                    self.job_key = None;
+                }
+                // Any other failure leaves the key marked answered, so a
+                // broken worker is not retried every frame.
+            }
+        }
+    }
+    /// Retarget the lookup at `requested`. A worker for an older key is
+    /// cancelled and kept until it reports back, which bounds hover work to
+    /// one thread per tab; its marker stays until the reap. With no worker in
+    /// flight, any resolved marker is stale and is cleared, so returning to a
+    /// previously resolved key looks it up again.
+    fn request(&mut self, requested: Option<Key>) {
+        if requested == self.key {
+            return;
+        }
+        self.found = None;
+        self.key = requested;
+        if let Some(job) = &self.job {
+            job.control.cancel();
+        } else {
+            self.job_key = None;
+        }
+    }
+    /// Whether the current request needs a worker: none is running and none
+    /// has already answered for this key.
+    fn needs_worker(&self) -> bool {
+        self.key.is_some() && self.job.is_none() && self.job_key != self.key
+    }
 }
 
 impl Tab {
     /// Track the path under the pointer. `cell` is `None` when the pointer is elsewhere.
     pub(super) fn hover_link(&mut self, ctx: &egui::Context, cell: Option<(usize, usize)>) {
-        if let Some(result) = Job::poll(&mut self.links.job) {
-            self.links.found = match (result, &self.links.key) {
-                (Ok(Some((c, t))), Some((row, _))) => Some((*row, c, t)),
-                _ => None,
-            };
-        }
-        let Some((row, col)) = cell else {
-            self.links.clear();
-            return;
-        };
-        let Some(line) = self.term.display.lines.get(row) else {
-            self.links.clear();
-            return;
-        };
-        let candidates = links::candidates(line, col);
-        if candidates.is_empty() {
-            self.links.clear();
-            return;
-        }
-        if self
-            .links
-            .key
-            .as_ref()
-            .is_some_and(|(r, c)| *r == row && *c == candidates)
+        self.links.reap();
+        let requested = cell.and_then(|(row, col)| {
+            let line = self.term.display.lines.get(row)?;
+            let candidates = links::candidates(line, col);
+            (!candidates.is_empty()).then_some((row, candidates))
+        });
+        self.links.request(requested);
+        if self.links.needs_worker()
+            && let Some((_, candidates)) = self.links.key.clone()
         {
-            if self.links.job.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(30));
-            }
-            return;
+            let pid = self.term.child_pid();
+            let root: PathBuf = self.root.clone();
+            self.links.job = Some(Job::start("terminal-link", move |ctl| {
+                ctl.check()?;
+                let mut bases = working_dirs(pid);
+                ctl.check()?;
+                if !bases.contains(&root) {
+                    bases.push(root);
+                }
+                links::resolve(&candidates, &bases, ctl)
+            }));
+            self.links.job_key = self.links.key.clone();
         }
-        self.links.found = None;
-        self.links.key = Some((row, candidates.clone()));
-        let pid = self.term.child_pid();
-        let root: PathBuf = self.root.clone();
-        self.links.job = Some(Job::start("terminal-link", move |_| {
-            let mut bases = working_dirs(pid);
-            if !bases.contains(&root) {
-                bases.push(root);
-            }
-            Ok(links::resolve(&candidates, &bases))
-        }));
-        ctx.request_repaint_after(Duration::from_millis(30));
+        if self.links.key.is_some() && self.links.job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
     }
 
     /// Underline the link under the pointer and say what Ctrl+click opens.
@@ -146,4 +190,175 @@ pub(super) fn cell_at(
     let col = ((at.x - rect.left()) / cell.x) as usize;
     let row = ((at.y - rect.top()) / cell.y) as usize;
     (row < rows && col < cols).then_some((row, col))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(row: usize, text: &str) -> Key {
+        (
+            row,
+            vec![Candidate {
+                start: 0,
+                end: text.len(),
+                text: text.into(),
+                line: None,
+            }],
+        )
+    }
+
+    fn answer() -> (Candidate, Target) {
+        (
+            Candidate {
+                start: 0,
+                end: 4,
+                text: "a.md".into(),
+                line: None,
+            },
+            Target {
+                path: PathBuf::from("a.md"),
+                line: None,
+                folder: false,
+            },
+        )
+    }
+
+    /// A worker that reports back only once it is cancelled.
+    fn waiting_job() -> Job<Found> {
+        Job::start("test", |ctl| {
+            while !ctl.stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ctl.check()?;
+            Ok(None)
+        })
+    }
+
+    /// A worker that finishes at once with `found`.
+    fn done_job(found: Found) -> Job<Found> {
+        Job::start("test", move |_| Ok(found))
+    }
+
+    /// Reap until the worker reports back, bounded so a bug cannot hang the test.
+    fn settle(links: &mut Links) {
+        for _ in 0..1000 {
+            links.reap();
+            if links.job.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("worker did not report back");
+    }
+
+    #[test]
+    fn a_stale_worker_is_cancelled_and_reaped_before_a_replacement() {
+        let mut links = Links::default();
+        let first = key(0, "a.md");
+        let second = key(1, "b.md");
+        links.request(Some(first.clone()));
+        assert!(links.needs_worker());
+        links.job = Some(waiting_job());
+        links.job_key = Some(first.clone());
+        assert!(!links.needs_worker());
+        // The pointer moves on: the stale worker is cancelled but keeps its
+        // slot, so no second lookup starts while it is still running.
+        links.request(Some(second.clone()));
+        assert!(links.job.as_ref().is_some_and(|job| job.control.stopped()));
+        assert!(!links.needs_worker());
+        settle(&mut links);
+        assert!(links.found.is_none());
+        assert!(
+            links.needs_worker(),
+            "the new key starts once the slot frees"
+        );
+    }
+
+    #[test]
+    fn an_answer_counts_only_for_the_key_it_was_started_for() {
+        let mut links = Links::default();
+        let first = key(0, "a.md");
+        let second = key(1, "b.md");
+        links.request(Some(first.clone()));
+        links.job = Some(done_job(Some(answer())));
+        links.job_key = Some(first.clone());
+        settle(&mut links);
+        assert!(links.found.is_some());
+        assert!(!links.needs_worker(), "a resolved key is not retried");
+        // Moving on clears the answer and needs a new worker.
+        links.request(Some(second.clone()));
+        assert!(links.found.is_none());
+        assert!(links.needs_worker());
+        // An answer that arrives after the pointer moved on is discarded.
+        links.job = Some(done_job(Some(answer())));
+        links.job_key = Some(second.clone());
+        links.request(Some(first.clone()));
+        settle(&mut links);
+        assert!(links.found.is_none());
+        assert!(links.needs_worker());
+    }
+
+    #[test]
+    fn no_link_is_still_an_answer() {
+        let mut links = Links::default();
+        let first = key(0, "a.md");
+        links.request(Some(first.clone()));
+        links.job = Some(done_job(None));
+        links.job_key = Some(first.clone());
+        settle(&mut links);
+        assert!(links.found.is_none());
+        assert!(
+            !links.needs_worker(),
+            "an empty answer resolves the key instead of retrying every frame"
+        );
+    }
+
+    #[test]
+    fn clear_keeps_the_slot_until_the_worker_reports() {
+        let mut links = Links::default();
+        let first = key(0, "a.md");
+        links.request(Some(first.clone()));
+        links.job = Some(waiting_job());
+        links.job_key = Some(first.clone());
+        links.clear();
+        assert!(links.key.is_none());
+        assert!(
+            links.job.is_some(),
+            "the cancelled worker keeps its slot instead of detaching"
+        );
+        assert!(!links.needs_worker());
+        settle(&mut links);
+        // The pointer returns to the same key: a cancelled lookup may be retried.
+        links.request(Some(first.clone()));
+        assert!(links.needs_worker());
+    }
+
+    #[test]
+    fn a_resolved_key_is_looked_up_again_after_the_pointer_leaves() {
+        for found in [Some(answer()), None] {
+            let mut links = Links::default();
+            let k = key(0, "a.md");
+            // K resolves, with a link or with "no link".
+            links.request(Some(k.clone()));
+            links.job = Some(done_job(found.clone()));
+            links.job_key = Some(k.clone());
+            settle(&mut links);
+            assert!(!links.needs_worker());
+            // The pointer leaves with no job in flight, then returns to K.
+            links.clear();
+            assert!(!links.needs_worker());
+            links.request(Some(k.clone()));
+            assert!(
+                links.needs_worker(),
+                "a resolved key must be looked up again on return (found: {found:?})"
+            );
+            // The fresh lookup resolves again.
+            links.job = Some(done_job(found.clone()));
+            links.job_key = links.key.clone();
+            settle(&mut links);
+            assert_eq!(links.found.is_some(), found.is_some());
+            assert!(!links.needs_worker());
+        }
+    }
 }

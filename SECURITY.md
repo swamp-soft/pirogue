@@ -6,6 +6,11 @@ PATH entries, optional companion tools and their parent folders as trusted code.
 Compare the archive checksum with a separately trusted copy. A checksum alone
 cannot verify who produced the download.
 
+Release files carry no developer signature. Mac bundles are ad hoc signed only,
+without Developer ID or notarization, and the Windows and Linux archives and the
+suite installer are unsigned. The `.sha256` digest detects corruption, not
+tampering.
+
 ## Terminal
 
 - A shell has the privileges, network access, credentials and filesystem access
