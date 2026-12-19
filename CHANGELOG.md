@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 · Tab and Enter
 
+- **Tab in a terminal stays in the terminal.** Pressing Tab, for example to complete a name, also moved the window's focus to the **Terminal** button. Every Enter and Space after that pressed the button and never reached the program.
+- Pirogue keeps its theme's colors when the system switches between light and dark while it is open.
+- A program that copies text the instant it receives your click is no longer blocked now and then.
 - Updated the Windows and 3D preview libraries.
 - Updated the interface library (egui 0.38). Text now goes through a maintained font engine, which replaces the unmaintained `ttf-parser`. Building from source needs Rust 1.95.
-- A program that copies text the instant it receives your click is no longer blocked now and then.
-- Pirogue keeps its theme's colors when the system switches between light and dark while it is open.
-- **Tab in a terminal stays in the terminal.** Pressing Tab, for example to complete a name, also moved the window's focus to the **Terminal** button. Every Enter and Space after that pressed the button and never reached the program.
 
 ## 0.3.0 · First public release
 
