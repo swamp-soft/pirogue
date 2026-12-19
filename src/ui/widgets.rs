@@ -173,6 +173,7 @@ pub fn field(
                 icon::draw(ui.painter(), Icon::Search, r.center(), 16., p.quiet);
                 ui.add(
                     egui::TextEdit::singleline(value)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text(hint)
                         .font(sans(14.))
                         .margin(egui::Margin::ZERO)

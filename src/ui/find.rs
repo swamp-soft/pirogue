@@ -207,11 +207,12 @@ impl Find {
                 let width = ui.available_width();
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.location)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Root folder")
                         .font(sans(14.))
                         .id_salt("search-root")
                         .margin(egui::Margin::symmetric(8, 6))
-                        .desired_width((width - if slim { 22. } else { 214. }).max(140.)),
+                        .desired_width((width - if slim { 6. } else { 198. }).max(156.)),
                 );
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     submit = true;

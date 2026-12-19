@@ -7,6 +7,10 @@ import crate_notices
 from crate_notices import read
 
 FONTS = {
+    "egui-icons.ttf": (
+        "emoji-icon-font-mit-license.txt",
+        "A subset of emoji-icon-font.ttf. Copyright (c) 2014 John Slegers",
+    ),
     "emoji-icon-font.ttf": (
         "emoji-icon-font-mit-license.txt",
         "Copyright (c) 2014 John Slegers",

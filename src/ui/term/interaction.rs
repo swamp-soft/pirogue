@@ -232,9 +232,10 @@ impl Tab {
                     }
                     if *pressed {
                         if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
+                            // Before sending it: a program can answer at once.
+                            self.clipboard.program_input();
                             self.term.input(data);
                             self.pointer.reports[button as usize] = true;
-                            self.clipboard.program_input();
                         } else if button == 0 {
                             self.pointer.selecting = true;
                             self.select_cell(
@@ -255,8 +256,8 @@ impl Tab {
                         let mut mods = *modifiers;
                         mods.shift = false;
                         if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
-                            self.term.input(data);
                             self.clipboard.program_input();
+                            self.term.input(data);
                         }
                     } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
                         let ty = if s.response.triple_clicked() {

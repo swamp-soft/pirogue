@@ -448,8 +448,9 @@ impl Storage {
             let width = (ui.available_width() - reserve).max(160.);
             let path = ui.add(
                 egui::TextEdit::singleline(&mut self.path)
+                    .align(egui::Align2::LEFT_CENTER)
                     .font(mono(13.5))
-                    .desired_width(width)
+                    .desired_width(width + 22.)
                     .margin(egui::Margin::symmetric(11, 8))
                     .hint_text("Choose a local folder")
                     .char_limit(32767),

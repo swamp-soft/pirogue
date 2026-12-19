@@ -137,9 +137,10 @@ pub fn swatches(ui: &mut Ui, p: Paint, value: &mut String) {
             .rect_stroke(r, 6., Stroke::new(1_f32, p.quiet), StrokeKind::Inside);
         let input = ui.add(
             egui::TextEdit::singleline(value)
+                .align(egui::Align2::LEFT_CENTER)
                 .id_salt("custom-color")
                 .font(mono(14.))
-                .desired_width(100.)
+                .desired_width(108.)
                 .char_limit(7)
                 .hint_text("#RRGGBB"),
         );
@@ -210,6 +211,7 @@ impl Editor {
                 w::cell(ui, rect.shrink2(vec2(14., 0.)), title, strong(13.), fg);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.name)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text("Tab name")
                         .id_salt("tab-label")
                         .char_limit(64)

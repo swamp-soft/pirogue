@@ -114,9 +114,10 @@ impl Form {
             w::cell(ui, r, name, sans(13.), p.secondary);
             ui.add(
                 egui::TextEdit::singleline(value)
+                    .align(egui::Align2::LEFT_CENTER)
                     .id_salt(name)
                     .char_limit(limit)
-                    .desired_width((ui.available_width() - 12.).max(80.))
+                    .desired_width((ui.available_width() - 4.).max(88.))
                     .hint_text(hint),
             );
         });

@@ -405,11 +405,12 @@ impl Browser {
             }
             let right = if wide { 365. } else { 149. };
             let field = egui::TextEdit::singleline(&mut self.address)
+                .align(egui::Align2::LEFT_CENTER)
                 .id_salt("file-location")
                 .font(sans(14.))
                 .hint_text("Folder path")
                 .margin(egui::Margin::symmetric(9, 7))
-                .desired_width((ui.available_width() - right - 20.).max(80.));
+                .desired_width((ui.available_width() - right - 2.).max(98.));
             let r = ui.add(field);
             if keyboard && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::L)) {
                 r.request_focus();

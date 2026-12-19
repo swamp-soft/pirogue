@@ -468,10 +468,11 @@ fn confirmed(
         ui.monospace(token);
         ui.add(
             egui::TextEdit::singleline(answer)
+                .align(egui::Align2::LEFT_CENTER)
                 .id(egui::Id::unique("cleanup-code"))
                 .font(mono(14.))
                 .char_limit(24)
-                .desired_width(160.),
+                .desired_width(168.),
         );
     });
     ui.horizontal(|ui| {
