@@ -8,6 +8,7 @@ Briefly describe what changed and why.
 - [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --locked --all-targets`
 - [ ] `python3 tools/check_docs.py`
+- [ ] `python3 tools/package.py --output target/candidate`
 - [ ] `python3 tools/test_installer.py`
 
 ## Safety and hygiene checklist

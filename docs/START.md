@@ -1,6 +1,6 @@
 # Start with Pirogue
 
-[Home](../README.md) · [Mac](#mac) · [Windows](#windows) · [Linux](#linux) · [Build from source](#build-from-source)
+[Home](../README.md) · [Mac](#mac) · [Windows](#windows) · [Linux](#linux) · [Upgrading](#upgrading) · [Build from source](#build-from-source)
 
 Each build gives you two programs. **`pirogue`** opens the desktop. **`piro`** runs the shell and command-line tools. Keep them together.
 
@@ -15,14 +15,15 @@ Download the archive for your platform and its matching `.sha256` file from [Git
 | Windows x64 | `pirogue-v<version>-x86_64-pc-windows-msvc.zip` |
 | Linux x86-64 | `pirogue-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
 
-Place the archive and its `.sha256` file in the same folder and run the commands below there. Compare the digest before extracting. A checksum detects corruption. Use a build from a source you trust.
+Place the release archive and its `.sha256` file in the same folder. In each command block, change `VERSION` to the release you downloaded, then run the commands there. Compare the digest before extracting. A checksum detects corruption. Use a build from a source you trust.
 
 ## Mac
 
 Check **Apple menu → About This Mac** for the chip. In Terminal, choose the matching archive. The example uses Apple Silicon. For Intel replace `aarch64` with `x86_64`.
 
 ```sh
-archive=pirogue-v0.3.1-aarch64-apple-darwin.zip
+VERSION=0.3.1 # Change to the downloaded release.
+archive="pirogue-v${VERSION}-aarch64-apple-darwin.zip"
 shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" pirogue-preview
 ```
 
@@ -61,7 +62,8 @@ The PATH change lasts for this shell. Launch **Pirogue** from Finder to try the 
 For a portable setup, use PowerShell in the download folder. Extract into an empty directory.
 
 ```powershell
-$zip = 'pirogue-v0.3.1-x86_64-pc-windows-msvc.zip'
+$VERSION = '0.3.1' # Change to the downloaded release.
+$zip = "pirogue-v${VERSION}-x86_64-pc-windows-msvc.zip"
 $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw 'Digest mismatch' }
 Expand-Archive -LiteralPath $zip -DestinationPath .\pirogue-preview
@@ -77,7 +79,8 @@ If you have the optional suite MSI, close the suite after your jobs finish, then
 Use a glibc-based x86-64 distribution. The desktop needs OpenGL and X11 or Wayland. Use `piro shell` on a headless machine.
 
 ```sh
-archive=pirogue-v0.3.1-x86_64-unknown-linux-gnu.tar.gz
+VERSION=0.3.1 # Change to the downloaded release.
+archive="pirogue-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 sha256sum -c "$archive.sha256" && mkdir pirogue-preview && tar xzf "$archive" -C pirogue-preview
 cd pirogue-preview
 ./piro --version
@@ -85,6 +88,12 @@ cd pirogue-preview
 ```
 
 From a graphical session, run `./pirogue`. The separate [suite installer](REFERENCE.md#install-pirogue-and-hogwatch) can install both apps under your user account.
+
+## Upgrading
+
+Quit every running Pirogue and `piro` before replacing the files, then start the new version. 0.3.0 changed how lane and window locks are held on macOS and Linux, and on Linux the old and new lock kinds do not see each other, so quit every older copy after updating.
+
+If a launch says the open instance is busy, complete its dialog and retry, or pass `--standalone` for a separate host. If a checksum check fails, download the archive and its `.sha256` file again from the same release.
 
 ## Build from source
 

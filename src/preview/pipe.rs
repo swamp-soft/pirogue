@@ -20,6 +20,11 @@ fn program(name: &str) -> io::Result<PathBuf> {
         #[cfg(target_os = "linux")]
         return Ok(PathBuf::from("/proc/self/exe"));
     }
+    // Only fixed program names reach this lookup: a name is never a path, so
+    // it cannot escape the directories below however a caller derives it.
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(invalid("Invalid decoder name"));
+    }
     let mut dirs = Vec::new();
     if let Some(path) = std::env::var_os("PIROGUE_MEDIA_DIR").map(PathBuf::from) {
         if !path.is_absolute() {
@@ -139,5 +144,37 @@ pub(super) fn read(
             return result.ok_or_else(|| invalid("Missing media output"));
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoder_names_are_fixed_words_and_never_paths() {
+        // The in-process PDF worker resolves to this executable.
+        assert!(program("@piro-pdf").is_ok());
+        // A known decoder either resolves inside a trusted directory or
+        // reports the install hint, never a name error.
+        for name in ["ffmpeg", "ffprobe"] {
+            match program(name) {
+                Ok(path) => assert!(path.is_absolute(), "{path:?}"),
+                Err(e) => assert!(e.to_string().contains("Missing"), "{e}"),
+            }
+        }
+        // Anything that is not a plain word is refused before any lookup.
+        for name in [
+            "",
+            "../ffmpeg",
+            "ff/mpeg",
+            r"ff\mpeg",
+            "ff probe",
+            "ffmpeg.exe",
+            "ff-mpeg",
+        ] {
+            let err = program(name).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{name}");
+        }
     }
 }
