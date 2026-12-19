@@ -622,8 +622,9 @@ fn table_view(
         56.
     };
     ui.spacing_mut().scroll.floating = false;
-    let key_nav =
-        ui.is_enabled() && !ui.ctx().wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
+    let key_nav = ui.is_enabled()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx());
     let mut target = None;
     if key_nav {
         ui.input_mut(|i| {

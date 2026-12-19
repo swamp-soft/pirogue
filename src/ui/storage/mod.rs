@@ -448,8 +448,9 @@ impl Storage {
             let width = (ui.available_width() - reserve).max(160.);
             let path = ui.add(
                 egui::TextEdit::singleline(&mut self.path)
+                    .align(egui::Align2::LEFT_CENTER)
                     .font(mono(13.5))
-                    .desired_width(width)
+                    .desired_width(width + 22.)
                     .margin(egui::Margin::symmetric(11, 8))
                     .hint_text("Choose a local folder")
                     .char_limit(32767),
@@ -533,7 +534,7 @@ impl Storage {
             self.places(ui, p);
         }
         if self.choosing {
-            let res = egui::Modal::new("choose-volume".into()).show(ui.ctx(), |ui| {
+            let res = egui::Modal::new(egui::Id::unique("choose-volume")).show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 64.).min(630.));
                 ui.set_max_height((ui.ctx().content_rect().height() - 95.).max(220.));
                 ui.horizontal(|ui| {

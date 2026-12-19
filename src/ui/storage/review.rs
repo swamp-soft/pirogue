@@ -139,7 +139,7 @@ impl Review {
             return;
         }
         let mut cancel = false;
-        let answer = egui::Modal::new("file-review".into()).show(ctx, |ui| {
+        let answer = egui::Modal::new(egui::Id::unique("file-review")).show(ctx, |ui| {
             let height = ctx.content_rect().height();
             ui.set_width((ctx.content_rect().width() - 64.).min(668.));
             // Keep overflow discoverable even when the pointer is elsewhere.
@@ -468,10 +468,11 @@ fn confirmed(
         ui.monospace(token);
         ui.add(
             egui::TextEdit::singleline(answer)
-                .id(egui::Id::new("cleanup-code"))
+                .align(egui::Align2::LEFT_CENTER)
+                .id(egui::Id::unique("cleanup-code"))
                 .font(mono(14.))
                 .char_limit(24)
-                .desired_width(160.),
+                .desired_width(168.),
         );
     });
     ui.horizontal(|ui| {

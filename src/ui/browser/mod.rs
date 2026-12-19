@@ -405,11 +405,12 @@ impl Browser {
             }
             let right = if wide { 365. } else { 149. };
             let field = egui::TextEdit::singleline(&mut self.address)
+                .align(egui::Align2::LEFT_CENTER)
                 .id_salt("file-location")
                 .font(sans(14.))
                 .hint_text("Folder path")
                 .margin(egui::Margin::symmetric(9, 7))
-                .desired_width((ui.available_width() - right - 20.).max(80.));
+                .desired_width((ui.available_width() - right - 2.).max(98.));
             let r = ui.add(field);
             if keyboard && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::L)) {
                 r.request_focus();
@@ -477,7 +478,9 @@ impl Browser {
         self.review.show(ui.ctx(), p);
         let keyboard =
             active && !egui::Popup::is_any_open(ui.ctx()) && !reviewing && !self.review.active();
-        if keyboard && ui.input(|i| i.key_pressed(Key::Escape)) && !ui.ctx().wants_keyboard_input()
+        if keyboard
+            && ui.input(|i| i.key_pressed(Key::Escape))
+            && !ui.ctx().egui_wants_keyboard_input()
         {
             if self.viewer.is_some() {
                 self.viewer = None;
@@ -516,7 +519,7 @@ impl Browser {
                 right.min.x = left.right() + 12.;
                 let gap = Rect::from_min_max(left.right_top(), right.left_bottom());
                 let bar = ui
-                    .interact(gap, ui.id().with("files-split"), Sense::drag())
+                    .interact(gap, ui.scope_id().with("files-split"), Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if bar.dragged() {
                     self.split = (w + bar.drag_delta().x).clamp(266., rect.width() - 490.);
@@ -545,7 +548,7 @@ impl Browser {
                         p,
                         &self.gpu,
                         (rect.width() >= 840.).then_some(&mut self.wide),
-                        keyboard && !ui.ctx().wants_keyboard_input(),
+                        keyboard && !ui.ctx().egui_wants_keyboard_input(),
                     )
                 })
                 .inner;
@@ -656,7 +659,7 @@ impl Browser {
             if self.sorting.is_none() && self.delayed.is_none() {
                 self.open_when_sorted = false;
             } else if keyboard
-                && !ui.ctx().wants_keyboard_input()
+                && !ui.ctx().egui_wants_keyboard_input()
                 && ui.input(|i| i.key_pressed(Key::Enter))
             {
                 // The last filter matched nothing and a new one is still being applied.
@@ -685,7 +688,7 @@ impl Browser {
         }
         let height = if compact { 37. } else { 42. };
         let mut recycle = false;
-        if keyboard && !ui.ctx().wants_keyboard_input() {
+        if keyboard && !ui.ctx().egui_wants_keyboard_input() {
             let page = ((ui.available_height() / height) as usize)
                 .saturating_sub(1)
                 .max(1);

@@ -137,7 +137,7 @@ impl Motion {
         if !rect.is_positive() {
             return;
         }
-        let r = ui.interact(rect, ui.id().with("video"), Sense::click());
+        let r = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
         if r.clicked() {
             self.toggle();
         }

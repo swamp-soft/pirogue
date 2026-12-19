@@ -47,8 +47,8 @@ fn storage_always_vetoes_close_and_expired_approval_never_applies() {
     let mut tabs = Tabs::new(&ctx, pirogue::terminal::Profile::Piro);
     for busy in [false, true] {
         for capture in [false, true] {
-            let out = ctx.run(input(true, vec![]), |ctx| {
-                tabs.guard_window(ctx, busy, capture)
+            let out = crate::ui::style::headless(&ctx, input(true, vec![]), |ui| {
+                tabs.guard_window(ui.ctx(), busy, capture)
             });
             assert_eq!(contains(&out, Command::CancelClose), busy);
             assert!(!tabs.closing());
@@ -57,8 +57,8 @@ fn storage_always_vetoes_close_and_expired_approval_never_applies() {
     // No lookup result is also a protected session. A dropped Close must
     // never let another request pass through the current tab's review.
     tabs.approved_frame = Some(ctx.cumulative_frame_nr());
-    let _ = ctx.run(input(false, vec![]), |ctx| {
-        tabs.guard_window(ctx, false, false)
+    let _ = crate::ui::style::headless(&ctx, input(false, vec![]), |ui| {
+        tabs.guard_window(ui.ctx(), false, false)
     });
     tabs.closing = Some(Review {
         target: Target::Tab(1),
@@ -69,8 +69,8 @@ fn storage_always_vetoes_close_and_expired_approval_never_applies() {
         }],
         lookup: None,
     });
-    let out = ctx.run(input(true, vec![]), |ctx| {
-        tabs.guard_window(ctx, false, false)
+    let out = crate::ui::style::headless(&ctx, input(true, vec![]), |ui| {
+        tabs.guard_window(ui.ctx(), false, false)
     });
     assert!(contains(&out, Command::CancelClose));
     assert_eq!(tabs.closing.unwrap().target, Target::Tab(1));
@@ -93,9 +93,9 @@ fn names_arriving_cannot_move_buttons_at_minimum_size() {
         lookup: None,
     };
     let frame = |review: &mut Review| {
-        ctx.run(input(false, vec![]), |ctx| {
+        crate::ui::style::headless(&ctx, input(false, vec![]), |ui| {
             assert_eq!(
-                review.show(ctx, Theme::parse("daylight").unwrap().paint(), false),
+                review.show(ui.ctx(), Theme::parse("daylight").unwrap().paint(), false),
                 None
             );
         })
@@ -156,7 +156,7 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
     app.terminals = h.tabs;
     let mut frame = eframe::Frame::_new_kittest();
     let mut render = |app: &mut Workbench, close, events| {
-        ctx.run(input(close, events), |ctx| app.update(ctx, &mut frame))
+        crate::ui::style::headless(&ctx, input(close, events), |ui| app.ui(ui, &mut frame))
     };
     let cancel_key = Event::Key {
         key: Key::Escape,
@@ -228,16 +228,19 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     h.send(Event::Paste(format!("{command} shell")));
     h.send(enter());
     let root = h.tabs.tabs[0].term.child_pid();
-    let active_program = || session_programs(&[root]).unwrap().pop().unwrap().unwrap();
+    // None when a program exits during the lookup.
+    let active_program = || session_programs(&[root]).unwrap().pop().unwrap();
     let start = Instant::now();
     let process = loop {
         let name = active_program();
-        if name.starts_with("sample-task") {
-            break name;
+        if let Some(name) = &name
+            && name.starts_with("sample-task")
+        {
+            break name.clone();
         }
         assert!(
             start.elapsed() < Duration::from_secs(8),
-            "child launch: {name}"
+            "child launch: {name:?}"
         );
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -251,8 +254,8 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     }
     assert_eq!(review.rows[0].program.as_ref(), Some(&process));
     let mut review_frame = |events| {
-        h.ctx.run(input(false, events), |ctx| {
-            h.tabs.confirm_close(ctx, Theme::BAYOU.paint(), false)
+        crate::ui::style::headless(&h.ctx, input(false, events), |ui| {
+            h.tabs.confirm_close(ui.ctx(), Theme::BAYOU.paint(), false)
         })
     };
     let _ = review_frame(vec![]);
@@ -260,18 +263,18 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     let _ = review_frame(vec![Event::PointerMoved(pos), button(pos, true)]);
     let _ = review_frame(vec![button(pos, false)]);
     assert!(!h.tabs.closing());
-    assert_eq!(active_program(), process);
+    assert_eq!(active_program().as_ref(), Some(&process));
     h.send(Event::Text("exit".into()));
     h.send(enter());
     let start = Instant::now();
-    while active_program().starts_with("sample-task") {
+    while active_program().is_none_or(|name| name.starts_with("sample-task")) {
         assert!(start.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(25));
     }
     h.tabs.ask_close(1);
     let mut review_frame = |events| {
-        h.ctx.run(input(false, events), |ctx| {
-            h.tabs.confirm_close(ctx, Theme::BAYOU.paint(), false)
+        crate::ui::style::headless(&h.ctx, input(false, events), |ui| {
+            h.tabs.confirm_close(ui.ctx(), Theme::BAYOU.paint(), false)
         })
     };
     let _ = review_frame(vec![]);

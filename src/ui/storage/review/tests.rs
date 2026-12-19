@@ -21,14 +21,15 @@ impl Harness {
     fn draw(&mut self, events: Vec<Event>) {
         self.frame += 1;
         self.view.poll(&self.ctx);
-        let out = self.ctx.run(
+        let out = crate::ui::style::headless(
+            &self.ctx,
             RawInput {
                 time: Some(f64::from(self.frame) / 60.),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 420.))),
                 events,
                 ..Default::default()
             },
-            |ctx| self.view.show(ctx, Theme::BAYOU.paint()),
+            |ui| self.view.show(ui.ctx(), Theme::BAYOU.paint()),
         );
         self.labels = out
             .shapes
@@ -49,7 +50,7 @@ impl Harness {
     fn click(&mut self, name: &str) {
         let pos = if name == "cleanup-code" {
             self.ctx
-                .read_response(egui::Id::new(name))
+                .read_response(egui::Id::unique(name))
                 .unwrap()
                 .rect
                 .center()
@@ -138,7 +139,7 @@ fn isolated_review_move() {
     ui.click("Pirogue Recovery");
     assert!(
         ui.ctx
-            .read_response(egui::Id::new("cleanup-code"))
+            .read_response(egui::Id::unique("cleanup-code"))
             .is_none()
     );
     ui.click("Recycle Bin");

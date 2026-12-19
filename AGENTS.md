@@ -65,7 +65,7 @@ when handing off app management to platform tools.
 
 ## Validation
 
-Run on Windows x64, Linux x86-64 and macOS on Apple Silicon and Intel. Rust 1.93 or newer is required.
+Run on Windows x64, Linux x86-64 and macOS on Apple Silicon and Intel. Rust 1.95 or newer is required.
 
 ```sh
 cargo fmt --all -- --check

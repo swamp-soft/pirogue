@@ -140,8 +140,8 @@ impl Tab {
                 self.ime.clear();
                 self.type_keys(s.as_bytes().to_vec());
             }
-            Event::Ime(ImeEvent::Preedit(s)) => self.ime.clone_from(s),
-            Event::Ime(ImeEvent::Disabled) => self.ime.clear(),
+            // Empty text means the composition was dismissed.
+            Event::Ime(ImeEvent::Preedit { text, .. }) => self.ime.clone_from(text),
             Event::Copy => {
                 if !self.copy(ui.ctx()) && m.ctrl && !m.shift {
                     self.term.type_bytes(vec![3]);
@@ -232,9 +232,10 @@ impl Tab {
                     }
                     if *pressed {
                         if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
+                            // Before sending it: a program can answer at once.
+                            self.clipboard.program_input();
                             self.term.input(data);
                             self.pointer.reports[button as usize] = true;
-                            self.clipboard.program_input();
                         } else if button == 0 {
                             self.pointer.selecting = true;
                             self.select_cell(
@@ -255,8 +256,8 @@ impl Tab {
                         let mut mods = *modifiers;
                         mods.shift = false;
                         if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
-                            self.term.input(data);
                             self.clipboard.program_input();
+                            self.term.input(data);
                         }
                     } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
                         let ty = if s.response.triple_clicked() {
@@ -287,6 +288,7 @@ impl Tab {
                     unit,
                     delta,
                     modifiers,
+                    ..
                 } if hovered && !modifiers.ctrl => {
                     let at = ui
                         .input(|i| i.pointer.hover_pos())

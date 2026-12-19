@@ -31,21 +31,22 @@ impl Harness {
     fn draw(&mut self, events: Vec<Event>) {
         self.draw_with(events, Modifiers::NONE);
     }
-    fn draw_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+    fn draw_with(&mut self, mut events: Vec<Event>, modifiers: Modifiers) {
+        events.insert(0, Event::ModifiersChanged(modifiers));
         self.frame += 1;
         self.files.poll(&self.ctx);
         let (files, intent) = (&mut self.files, &mut self.intent);
-        let out = self.ctx.run(
+        let out = crate::ui::style::headless(
+            &self.ctx,
             RawInput {
                 time: Some(f64::from(self.frame) / 60.),
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200., 800.))),
                 events,
-                modifiers,
                 ..Default::default()
             },
-            |ctx| {
+            |ui| {
                 egui::CentralPanel::default()
-                    .show(ctx, |ui| files.show(ui, Theme::BAYOU.paint(), intent, true));
+                    .show(ui, |ui| files.show(ui, Theme::BAYOU.paint(), intent, true));
             },
         );
         self.labels = out

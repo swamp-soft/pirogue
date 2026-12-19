@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Pirogue. Please read [AGENTS.md](
 
 ## Prerequisites
 
-- Rust 1.93 or newer (Edition 2024) with `rustfmt` and `clippy`
+- Rust 1.95 or newer (Edition 2024) with `rustfmt` and `clippy`
 - Python 3.10 or newer for documentation, packaging, and installer checks
 - Platform build tools:
   - **Windows:** Visual Studio x64 C++ build tools and Windows SDK

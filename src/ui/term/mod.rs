@@ -116,7 +116,7 @@ impl Tab {
         {
             self.paste(&s);
         }
-        let response = ui.interact(rect, ui.id().with(self.id), Sense::click_and_drag());
+        let response = ui.interact(rect, ui.scope_id().with(self.id), Sense::click_and_drag());
         self.interact(
             ui,
             Surface {
@@ -155,6 +155,8 @@ impl Tab {
             let pos = rect.min + vec2(c as f32 * cell.x, r as f32 * cell.y);
             ui.output_mut(|o| {
                 o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Terminal,
+                    should_interrupt_composition: false,
                     rect,
                     cursor_rect: Rect::from_min_size(pos, cell),
                 })
@@ -180,7 +182,7 @@ impl Tab {
             painter.rect_filled(handle, 3., p.quiet.gamma_multiply(0.75));
             let drag = ui.interact(
                 handle.expand2(vec2(2., 0.)),
-                ui.id().with("scroll"),
+                ui.scope_id().with("scroll"),
                 Sense::drag(),
             );
             if drag.dragged()
@@ -221,7 +223,7 @@ impl Pair {
         rects[0].max[axis] = divider.min[axis];
         rects[1].min[axis] = divider.max[axis];
         let response = ui
-            .interact(divider, ui.id().with("divider"), Sense::drag())
+            .interact(divider, ui.scope_id().with("divider"), Sense::drag())
             .on_hover_cursor(if self.stacked {
                 egui::CursorIcon::ResizeVertical
             } else {
@@ -736,8 +738,16 @@ impl Tabs {
             if i.consume_key(zoom, Key::Num0) {
                 self.points = 16.;
             }
-            if i.modifiers.ctrl && i.raw_scroll_delta.y != 0. {
-                self.points += i.raw_scroll_delta.y.signum();
+            let wheel: f32 = i
+                .events
+                .iter()
+                .map(|e| match e {
+                    egui::Event::MouseWheel { delta, .. } => delta.y,
+                    _ => 0.,
+                })
+                .sum();
+            if i.modifiers.ctrl && wheel != 0. {
+                self.points += wheel.signum();
             }
             self.points = self.points.clamp(10., 32.);
         });
@@ -906,7 +916,7 @@ impl Tabs {
         let Some(review) = &tab.review else { return };
         let mut yes = false;
         let mut no = false;
-        let res = egui::Modal::new("review-paste".into()).show(ctx, |ui| {
+        let res = egui::Modal::new(egui::Id::unique("review-paste")).show(ctx, |ui| {
             ui.set_width(448.);
             w::title(ui, p, "Review paste");
             ui.label(review.summary(&tab.title()));
@@ -988,7 +998,7 @@ impl Tabs {
                 i.raw
                     .dropped_files
                     .iter()
-                    .filter_map(|f| f.path.clone())
+                    .map(|f| f.path().to_owned())
                     .collect::<Vec<_>>()
             });
             self.drop_paths(&paths);

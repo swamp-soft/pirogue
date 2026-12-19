@@ -426,7 +426,7 @@ mod tests {
         use eframe::egui::{Context, LayerId, RawInput};
         let ctx = Context::default();
         crate::ui::style::fonts(&ctx);
-        let _ = ctx.run(RawInput::default(), |ctx| {
+        let _ = crate::ui::style::headless(&ctx, RawInput::default(), |_| {
             let painter = ctx.layer_painter(LayerId::background());
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(720., 480.));
             let p = Theme::BAYOU.paint();

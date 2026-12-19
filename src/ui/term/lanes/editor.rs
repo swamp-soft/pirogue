@@ -114,9 +114,10 @@ impl Form {
             w::cell(ui, r, name, sans(13.), p.secondary);
             ui.add(
                 egui::TextEdit::singleline(value)
+                    .align(egui::Align2::LEFT_CENTER)
                     .id_salt(name)
                     .char_limit(limit)
-                    .desired_width((ui.available_width() - 12.).max(80.))
+                    .desired_width((ui.available_width() - 4.).max(88.))
                     .hint_text(hint),
             );
         });
@@ -387,7 +388,7 @@ impl Board {
     pub(super) fn dialog(&mut self, ctx: &egui::Context, p: Paint) -> Option<board::Command> {
         let busy = self.busy();
         let dialog = self.dialog.as_mut()?;
-        let id = egui::Id::new(("lane-editor", dialog.heading().0));
+        let id = egui::Id::unique(("lane-editor", dialog.heading().0));
         let modal = egui::Modal::new(id)
             .area(egui::Modal::default_area(id).fade_in(false))
             .show(ctx, |ui| dialog.content(ui, p, busy));

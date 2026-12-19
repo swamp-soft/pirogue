@@ -153,7 +153,7 @@ impl Windows {
                 };
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Tooltip,
-                    egui::Id::new("move-tab"),
+                    egui::Id::unique("move-tab"),
                 ));
                 let label =
                     painter.layout_no_wrap(title.chars().take(32).collect(), strong(13.), p.text);
@@ -170,7 +170,7 @@ impl Windows {
             let p = a.theme.paint();
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Tooltip,
-                egui::Id::new("drop-tab"),
+                egui::Id::unique("drop-tab"),
             ));
             if id != source {
                 painter.rect_stroke(

@@ -88,7 +88,7 @@ From a graphical session, run `./pirogue`. The separate [suite installer](REFERE
 
 ## Build from source
 
-Use a current stable Rust toolchain with Cargo (Rust 1.93 or newer). Start at the repository root with the checked-in lockfile.
+Use a current stable Rust toolchain with Cargo (Rust 1.95 or newer). Start at the repository root with the checked-in lockfile.
 
 | System | Build tools |
 | --- | --- |

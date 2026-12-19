@@ -392,7 +392,7 @@ area is under `%LOCALAPPDATA%\Pirogue\Recovery`. Keep backups and read
 
 ## Build and test
 
-Use Rust 1.93 or newer and the locked dependency graph. Windows needs the x64 MSVC
+Use Rust 1.95 or newer and the locked dependency graph. Windows needs the x64 MSVC
 build tools and Windows SDK. Linux needs a C toolchain, pkg-config, OpenGL and the
 X11 or Wayland runtime libraries. On a Mac, use Xcode Command Line Tools. Build the two tools together.
 

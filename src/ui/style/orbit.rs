@@ -1,11 +1,12 @@
 //! Match Hogwatch's 5 by 5 OLED orbit. Move the layout and its hit targets
 //! together by one physical pixel per step, including on fractional-DPI screens.
 use super::Theme;
-use eframe::egui::{self, Color32, Context};
+use eframe::egui::{self, Color32};
 use std::time::Duration;
 
 impl Theme {
-    pub fn orbit(self, ctx: &Context, elapsed: Duration) {
+    pub fn orbit(self, ui: &mut egui::Ui, elapsed: Duration) {
+        let ctx = &ui.ctx().clone();
         let t = self.tokens();
         if !t.oled_shift {
             return;
@@ -18,26 +19,26 @@ impl Theme {
         let px = 1.0 / ctx.pixels_per_point();
         let bg = egui::Frame::NONE.fill(Color32::BLACK);
         for (edge, amount) in [
-            (egui::TopBottomPanel::top("oled-north"), y),
-            (egui::TopBottomPanel::bottom("oled-south"), span - y),
+            (egui::Panel::top("oled-north"), y),
+            (egui::Panel::bottom("oled-south"), span - y),
         ] {
             if amount > 0 {
-                edge.exact_height(f32::from(amount) * px)
+                edge.exact_size(f32::from(amount) * px)
                     .show_separator_line(false)
                     .frame(bg)
-                    .show(ctx, |_| {});
+                    .show(ui, |_| {});
             }
         }
         for (edge, amount) in [
-            (egui::SidePanel::left("oled-west"), x),
-            (egui::SidePanel::right("oled-east"), span - x),
+            (egui::Panel::left("oled-west"), x),
+            (egui::Panel::right("oled-east"), span - x),
         ] {
             if amount > 0 {
-                edge.exact_width(f32::from(amount) * px)
+                edge.exact_size(f32::from(amount) * px)
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(bg)
-                    .show(ctx, |_| {});
+                    .show(ui, |_| {});
             }
         }
     }
@@ -69,7 +70,7 @@ mod tests {
     #[test]
     fn outer_margins_never_reflow() {
         for scale in [1., 1.25, 1.5, 2.] {
-            let ctx = Context::default();
+            let ctx = egui::Context::default();
             for step in 0..=48 {
                 let mut input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 720.))),
@@ -80,11 +81,11 @@ mod tests {
                     .get_mut(&egui::ViewportId::ROOT)
                     .unwrap()
                     .native_pixels_per_point = Some(scale);
-                let _ = ctx.run(input, |ctx| {
+                let _ = crate::ui::style::headless(&ctx, input, |ui| {
                     Theme::parse("oled")
                         .unwrap()
-                        .orbit(ctx, Duration::from_secs(step * INTERVAL));
-                    let r = ctx.available_rect();
+                        .orbit(ui, Duration::from_secs(step * INTERVAL));
+                    let r = ui.available_rect_before_wrap();
                     let (x, y) = position(step);
                     let actual = [
                         r.left() * scale,

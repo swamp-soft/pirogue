@@ -164,7 +164,7 @@ impl Palette {
     ) -> bool {
         let full = matches!(self.mode, Overlay::Commands);
         let p = theme.paint();
-        let id = egui::Id::new(("palette", full));
+        let id = egui::Id::unique(("palette", full));
         let area = egui::Modal::default_area(id).fade_in(false);
         let answer = egui::Modal::new(id).area(area).show(ctx, |ui| {
             let width = (ctx.content_rect().width() - 64.).clamp(290., 440.);
@@ -287,15 +287,16 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Option<Intent>) {
         let mut intent = None;
-        let output = ctx.run(
+        let output = crate::ui::style::headless(
+            ctx,
             egui::RawInput {
                 time: Some(f64::from(step) / 60.),
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                palette.show(ctx, Theme::BAYOU, false, &mut intent);
+            |ui| {
+                palette.show(ui.ctx(), Theme::BAYOU, false, &mut intent);
             },
         );
         (output, intent)

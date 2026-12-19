@@ -139,7 +139,7 @@ impl Storage {
                     let box_rect = Rect::from_center_size(dot, vec2(15., 15.));
                     let check = ui.interact(
                         box_rect.expand(4.),
-                        ui.id().with(("select", id)),
+                        ui.scope_id().with(("select", id)),
                         Sense::click(),
                     );
                     let edge = if checked || check.hovered() {

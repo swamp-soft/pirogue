@@ -1,6 +1,9 @@
 use eframe::egui::{
     Color32 as Color, Context, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
-    Visuals, vec2,
+    Visuals,
+    theme::{DefaultStyle, StyleProvider},
+    vec2,
+    widget_style::{ButtonStyle, CheckboxStyle, StyleArgs},
 };
 use pirogue::terminal::Palette;
 
@@ -118,6 +121,8 @@ impl Theme {
         }
     }
     pub fn apply(self, ctx: &Context) {
+        ctx.add_widget_theme::<ButtonStyle>(ButtonFont);
+        ctx.add_widget_theme::<CheckboxStyle>(ButtonFont);
         let p = self.paint();
         let mut v = if self.tokens().light {
             Visuals::light()
@@ -152,7 +157,7 @@ impl Theme {
             w.expansion = 0.;
         }
         ctx.set_visuals(v);
-        ctx.style_mut(|s| {
+        ctx.global_style_mut(|s| {
             s.spacing.item_spacing = vec2(8., 7.);
             s.spacing.interact_size = vec2(26., 29.);
             s.spacing.button_padding = vec2(11., 5.);
@@ -167,6 +172,25 @@ impl Theme {
         });
     }
 }
+/// egui 0.38 draws buttons, menus and checkboxes in the body font. Use [`TextStyle::Button`].
+struct ButtonFont;
+
+impl StyleProvider<ButtonStyle> for ButtonFont {
+    fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
+        let mut style: ButtonStyle = DefaultStyle.style(args);
+        style.atom_layout.text_style.font_id = TextStyle::Button.resolve(args.style);
+        style
+    }
+}
+
+impl StyleProvider<CheckboxStyle> for ButtonFont {
+    fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
+        let mut style: CheckboxStyle = DefaultStyle.style(args);
+        style.atom_layout.text_style.font_id = TextStyle::Button.resolve(args.style);
+        style
+    }
+}
+
 impl Paint {
     pub fn palette(self) -> Palette {
         let cyan = mix(self.blue, self.accent, 0.5);
@@ -339,4 +363,16 @@ pub fn fonts(ctx: &Context) {
         defs.families.insert(family, names);
     }
     ctx.set_fonts(defs);
+}
+
+/// Run one frame without a window. Nothing paints, so the fonts have nowhere to be uploaded.
+#[cfg(test)]
+pub(super) fn headless(
+    ctx: &Context,
+    input: eframe::egui::RawInput,
+    draw: impl FnMut(&mut eframe::egui::Ui),
+) -> eframe::egui::FullOutput {
+    let mut out = ctx.run_ui(input, draw);
+    out.textures_delta.clear();
+    out
 }
