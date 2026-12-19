@@ -18,8 +18,9 @@ python web/build.py OUTPUT_FOLDER
 
 The build also needs `wasm-opt` from [Binaryen](https://github.com/WebAssembly/binaryen).
 Set `WASM_BINDGEN` or `WASM_OPT` to use a tool that isn't on `PATH`. Build with the script,
-not Cargo alone: it keeps the folder names on your computer out of the published file.
-The output is `pirogue.js` and `pirogue_bg.wasm`:
+not Cargo alone: it keeps the folder names on your computer out of the published files.
+The output is `pirogue.js`, `pirogue_bg.wasm` and `licenses.txt`, the third-party notices to
+publish with them. A package without a reviewed license fails the build.
 
 ```js
 import init, { start, show, set_theme } from "./pirogue.js";
