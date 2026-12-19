@@ -197,8 +197,30 @@ fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    crate::shell::processes(|all| all.get(&pid).map(|p| p.dir.clone()))
+}
+
+/// The demo's sessions, under invented process numbers.
+#[cfg(target_arch = "wasm32")]
+fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
+    Ok(|pid: u32| {
+        crate::shell::processes(|all| {
+            all.get(&pid).map(|p| Process {
+                name: p.name.clone(),
+                children: p.children.clone(),
+            })
+        })
+    })
+}
+
 /// macOS and 32-bit Windows fall back to the tab's own folder.
-#[cfg(not(any(all(windows, target_pointer_width = "64"), target_os = "linux")))]
+#[cfg(not(any(
+    all(windows, target_pointer_width = "64"),
+    target_os = "linux",
+    target_arch = "wasm32"
+)))]
 fn cwd_of(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }

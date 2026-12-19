@@ -1,9 +1,9 @@
 //! Shared filesystem boundaries. Names kept as OS strings for every operation.
 //! Sanitized labels and lossy conversions must never be used to find a file.
-use std::fs::{self, File, Metadata, OpenOptions};
+use crate::clock::{SystemTime, UNIX_EPOCH};
+use crate::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
@@ -74,11 +74,31 @@ pub fn directory(path: &Path) -> io::Result<PathBuf> {
             "Select a directory, excluding symbolic links and junctions",
         ));
     }
-    path.canonicalize()
+    fs::canonicalize(path)
 }
 
 pub fn home() -> Option<PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    return Some(PathBuf::from(crate::web::HOME));
+    #[cfg(not(target_arch = "wasm32"))]
     std::env::home_dir().filter(|p| p.is_absolute())
+}
+
+/// The working folder that relative paths in a command start from.
+pub fn here() -> io::Result<PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    return fs::current_dir();
+    #[cfg(not(target_arch = "wasm32"))]
+    std::env::current_dir()
+}
+
+/// `Path::is_absolute` knows no absolute paths in a browser, where the demo's all start at `/`.
+pub fn absolute(path: &Path) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        path.has_root()
+    } else {
+        path.is_absolute()
+    }
 }
 
 pub fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
@@ -186,7 +206,7 @@ pub fn roots() -> Vec<PathBuf> {
             }
         }
     }
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     out.push(PathBuf::from("/"));
     out
 }
@@ -209,6 +229,11 @@ pub fn capacity(dir: &Path) -> Option<(u64, u64)> {
             stats.f_bavail.saturating_mul(stats.f_frsize),
             stats.f_blocks.saturating_mul(stats.f_frsize),
         ))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = dir;
+        Some((212 << 30, 512 << 30))
     }
 }
 

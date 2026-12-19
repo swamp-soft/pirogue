@@ -1,5 +1,6 @@
 //! Text-only document model. No URL fetches, scripts, fields, embedded files,
 //! macros, active HTML or extraction to disk.
+#[cfg(not(target_arch = "wasm32"))]
 mod legacy;
 use crate::{
     files::{invalid, read_limited, unsafe_text_char},
@@ -133,7 +134,9 @@ pub fn parse(kind: &str, data: &[u8], ctl: &Control) -> io::Result<Document> {
     ctl.check()?;
     match kind {
         "md" | "mdown" | "markdown" => markdown(super::utf8(data)?, ctl),
+        #[cfg(not(target_arch = "wasm32"))]
         "docx" | "docm" | "odt" => office(data, kind == "odt", ctl),
+        #[cfg(not(target_arch = "wasm32"))]
         "rtf" | "doc" => {
             let s = legacy::extract(data, ctl)?;
             let mut doc = Builder::default();
@@ -276,6 +279,7 @@ fn markdown(text: &str, ctl: &Control) -> io::Result<Document> {
     doc.done()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn office(data: &[u8], odt: bool, ctl: &Control) -> io::Result<Document> {
     // Refuse very large central directories before the ZIP reader builds
     // its index. ZIP64 and multi-volume documents are outside preview scope.
@@ -308,6 +312,7 @@ fn office(data: &[u8], odt: bool, ctl: &Control) -> io::Result<Document> {
     parse_xml(super::utf8(&xml)?, odt, ctl)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_xml(xml: &str, odt: bool, ctl: &Control) -> io::Result<Document> {
     use quick_xml::{Reader, events::Event as Xml};
     let mut doc = Builder::default();

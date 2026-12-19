@@ -236,7 +236,7 @@ pub fn path_word(profile: Profile, path: &Path) -> io::Result<String> {
         }
         Ok(format!("\"{s}\""))
     }
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
         Ok(format!("'{}'", s.replace('\'', "'\\''")))
     }

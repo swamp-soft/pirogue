@@ -1,9 +1,13 @@
 use super::{Client, Entry, Lane, Signal, Store, cores, hex, key, parse_color};
 use crate::files::invalid;
 use serde_json::json;
+// What Pirogue told this tab about its lane. A browser has no environment to hold it.
+#[cfg(target_arch = "wasm32")]
+use crate::shell::context;
+#[cfg(not(target_arch = "wasm32"))]
+use std::env::var as context;
 use std::{
     collections::HashSet,
-    env,
     ffi::OsString,
     io::{self, Write},
     path::Path,
@@ -32,7 +36,7 @@ At the next safe checkpoint, give me the client name, working folder, exact resu
 I will open the lane in Pirogue. Once resumed, verify the folder, branch, checkpoint and existing workers before continuing. Inside a Pirogue lane use piro lane status --json and piro lane notify running --progress 25 as appropriate. Report waiting when you need me, done when verified, or failed on a blocker. These signals are advisory. Use Hogwatch for shared capacity and queue coordination.";
 
 fn current() -> io::Result<String> {
-    env::var("PIROGUE_LANE")
+    context("PIROGUE_LANE")
         .map_err(|_| invalid("Specify a lane key or run inside a saved Pirogue lane"))
         .and_then(|s| key(&s))
 }
@@ -158,7 +162,7 @@ fn execute(args: &[&str], out: &mut impl Write) -> io::Result<()> {
             };
             let id = current()?;
             let run =
-                env::var("PIROGUE_RUN").map_err(|_| invalid("Start this lane in Pirogue first"))?;
+                context("PIROGUE_RUN").map_err(|_| invalid("Start this lane in Pirogue first"))?;
             Store::local()?.notify(&id, &run, signal, progress)?;
             writeln!(out, "{id}  {}", signal.label())
         }
@@ -172,7 +176,7 @@ fn execute(args: &[&str], out: &mut impl Write) -> io::Result<()> {
             };
             let mut lane = match &old {
                 Some(e) => e.clone(),
-                None => Lane::new(id, env::current_dir()?),
+                None => Lane::new(id, crate::files::here()?),
             };
             options(&mut lane, rest)?;
             if let Some(old) = &old
@@ -247,7 +251,7 @@ fn execute(args: &[&str], out: &mut impl Write) -> io::Result<()> {
     }
 }
 
-pub fn run(args: &[OsString]) -> io::Result<u8> {
+pub fn run(args: &[OsString], mut out: &mut dyn Write) -> io::Result<u8> {
     let args = args
         .iter()
         .map(|arg| {
@@ -255,9 +259,7 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
                 .ok_or_else(|| invalid("Lane arguments must be UTF-8"))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut out = io::BufWriter::new(io::stdout().lock());
     execute(&args, &mut out)?;
-    out.flush()?;
     Ok(0)
 }
 
@@ -271,7 +273,7 @@ mod tests {
             session: Some("secret-agent-id".into()),
             ..Lane::new(
                 "qa".into(),
-                env::current_dir().unwrap().join("secret-folder"),
+                std::env::current_dir().unwrap().join("secret-folder"),
             )
         };
         let e = Entry {

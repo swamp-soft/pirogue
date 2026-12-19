@@ -1,5 +1,6 @@
 //! Build a display index without sorting the scan or formatting full paths on
 //! every frame. Nodes retain their original IDs across metrics and filters.
+use pirogue::clock::SystemTime;
 use pirogue::{
     disk::{Id, Kind, Metric, ROOT, Scan, cleanup::MAX_FILES, duplicates::Duplicates},
     files::{clean, epoch},
@@ -9,7 +10,6 @@ use std::{
     collections::{BTreeSet, HashMap},
     ffi::OsString,
     io,
-    time::SystemTime,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

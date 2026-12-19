@@ -11,6 +11,7 @@ use super::{
 };
 use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, pos2, vec2};
 use index::{Filter, Mode, Rows};
+use pirogue::clock::Instant;
 use pirogue::{
     disk::{
         self, Id, Kind, Metric, ROOT, Scan,
@@ -25,7 +26,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Default)]
@@ -69,7 +70,7 @@ struct Place {
 
 /// The file is no longer at its scanned path.
 fn moved(path: &Path) -> bool {
-    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    matches!(pirogue::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn place_row(ui: &mut Ui, p: Paint, option: &Place) -> bool {
@@ -465,7 +466,7 @@ impl Storage {
                 let typed = PathBuf::from(&self.path);
                 if self.source.as_ref().is_some_and(|p| label(p) == self.path) {
                     self.refresh();
-                } else if typed.is_absolute() {
+                } else if pirogue::files::absolute(&typed) {
                     self.start(typed, false);
                 } else {
                     self.err = Some("Enter an absolute directory path.".into());

@@ -7,8 +7,8 @@
 //!   Enter that started it, because a shell prompt doesn't fill the screen.
 //! - A read is answered only when the user allows it, once per request. The clipboard can hold
 //!   passwords and tokens, and anything running in the tab, a remote host included, could ask.
+use crate::clock::{Duration, Instant};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 /// Maximum bytes a program may write to the clipboard with OSC 52.
 pub const WRITE_LIMIT: usize = 1024 * 1024;

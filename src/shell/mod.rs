@@ -1,10 +1,11 @@
 //! Interactive, native shell. Commands are passed directly as argv. Never
 //! hand user input to a command interpreter as a command string.
+mod builtin;
 mod editor;
 mod jump;
 mod parse;
 
-use crate::files::{self, bytes, clean, date, invalid, label, unsafe_text_char};
+use crate::files::{self, clean, invalid, label, unsafe_text_char};
 pub use parse::quoted;
 use rustyline::{Config, Editor, error::ReadlineError, hint::HistoryHinter, history::MemHistory};
 use std::env;
@@ -62,7 +63,10 @@ Use an explicit system shell for scripting, background jobs and redirection.";
 pub fn run(args: &[OsString]) -> io::Result<u8> {
     match args {
         [tool, name, rest @ ..] if tool == "--builtin" => {
-            return write_builtin(name.to_str().unwrap_or(""), rest);
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            let status = builtin::write(name.to_str().unwrap_or(""), rest, &mut out)?;
+            out.flush()?;
+            return Ok(status);
         }
         [option, script] if option == "-c" => {
             handle_interrupts()?;
@@ -539,94 +543,6 @@ fn is_batch(ext: &std::ffi::OsStr) -> bool {
     ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
 }
 
-/// Classify the link itself without querying its target. A Windows junction
-/// reports the directory attribute even when Metadata::is_dir returns false.
-fn listed_directory(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-        meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0
-    }
-    #[cfg(unix)]
-    meta.is_dir()
-}
-
-fn write_builtin(name: &str, args: &[OsString]) -> io::Result<u8> {
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    match (name, args) {
-        ("help", []) => writeln!(out, "{HELP}")?,
-        ("pwd", []) => writeln!(out, "{}", label(&env::current_dir()?))?,
-        ("echo", _) => {
-            for (i, arg) in args.iter().enumerate() {
-                if i > 0 {
-                    write!(out, " ")?;
-                }
-                write!(out, "{}", files::clean_text(&arg.to_string_lossy()))?;
-            }
-            writeln!(out)?;
-        }
-        ("ls", [] | [_]) => {
-            let path = args.first().map_or(Path::new("."), Path::new);
-            let mut list = Vec::new();
-            for entry in std::fs::read_dir(path)?.take(100_001).flatten() {
-                let Ok(meta) = entry.metadata() else { continue };
-                let dir = listed_directory(&meta);
-                let link = files::is_link(&meta);
-                let mut name = clean(&entry.file_name().to_string_lossy());
-                if link {
-                    name.push('@')
-                } else if dir {
-                    name.push(std::path::MAIN_SEPARATOR)
-                }
-                list.push((!dir, name, meta));
-            }
-            if list.len() > 100_000 {
-                return Err(invalid("More than 100,000 entries. Use find instead."));
-            }
-            list.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
-            for (file, name, meta) in list {
-                let size = if files::is_link(&meta) {
-                    if file { "LINK" } else { "DIR LINK" }.into()
-                } else if file {
-                    bytes(meta.len())
-                } else {
-                    "DIR".into()
-                };
-                let modified = meta
-                    .modified()
-                    .ok()
-                    .and_then(files::epoch)
-                    .map_or_else(|| "—".into(), date);
-                writeln!(out, "{modified:<10}   {size:>11}   {name}")?;
-            }
-        }
-        ("cat", [path]) if path == "-" => show_text(&mut out, io::stdin().lock())?,
-        ("cat", [path]) => show_text(&mut out, files::regular(Path::new(path))?)?,
-        _ => return Err(invalid("Invalid built-in arguments. Try help.")),
-    }
-    out.flush()?;
-    Ok(0)
-}
-
-fn show_text(out: &mut dyn Write, reader: impl io::Read) -> io::Result<()> {
-    let data = files::read_limited(reader, 8 * 1024 * 1024)?;
-    let s = std::str::from_utf8(&data).map_err(|_| invalid("Expected UTF-8 text"))?;
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '\r' if it.peek() == Some(&'\n') => (),
-            '\t' | '\n' => write!(out, "{c}")?,
-            c if unsafe_text_char(c) => write!(out, "�")?,
-            _ => write!(out, "{c}")?,
-        }
-    }
-    if !s.ends_with('\n') {
-        writeln!(out)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,7 +703,7 @@ mod tests {
     #[test]
     fn builtin_text_cannot_set_titles_or_paste() {
         let mut out = Vec::new();
-        show_text(&mut out, &b"demo\r\n\x1b]52;c;data\x07"[..]).unwrap();
+        builtin::show_text(&mut out, &b"demo\r\n\x1b]52;c;data\x07"[..]).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "demo\n�]52;c;data�\n");
         assert!(resolve_program("no-such-executable-here.test").is_err());
     }

@@ -85,24 +85,36 @@ fn json_line(out: &mut dyn Write, value: &impl serde::Serialize) -> io::Result<(
     writeln!(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(args: &[OsString]) -> io::Result<u8> {
     let cmd = args
         .first()
         .map_or(Some("--help"), |v| v.to_str())
         .unwrap_or("");
-    if matches!(cmd, "--list-themes" | "--export-theme") {
-        writeln!(io::stdout().lock(), "{}", crate::themes::command(args)?)?;
-        return Ok(0);
-    }
-    if cmd == "lane" {
-        return crate::lanes::run(&args[1..]);
-    }
     if cmd == "shell" {
         return crate::shell::run(&args[1..]);
     }
-    let args = Args::new(args.get(1..).unwrap_or_default());
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let status = match cmd {
+    let status = run_to(args, &mut out)?;
+    out.flush()?;
+    Ok(status)
+}
+
+/// Every command that only prints. The browser demo's shell calls this directly.
+pub(crate) fn run_to(args: &[OsString], out: &mut dyn Write) -> io::Result<u8> {
+    let cmd = args
+        .first()
+        .map_or(Some("--help"), |v| v.to_str())
+        .unwrap_or("");
+    if matches!(cmd, "--list-themes" | "--export-theme") {
+        writeln!(out, "{}", crate::themes::command(args)?)?;
+        return Ok(0);
+    }
+    if cmd == "lane" {
+        return crate::lanes::run(&args[1..], out);
+    }
+    let args = Args::new(args.get(1..).unwrap_or_default());
+    Ok(match cmd {
         "--help" | "help" | "-h" => {
             writeln!(out, "{HELP}")?;
             0
@@ -111,6 +123,7 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
             writeln!(out, "piro {}", env!("CARGO_PKG_VERSION"))?;
             0
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "paste-image" => {
             let mut args = args;
             let Some((path, "")) = args.next().filter(|(p, _)| !p.is_empty()) else {
@@ -123,16 +136,14 @@ pub fn run(args: &[OsString]) -> io::Result<u8> {
             writeln!(out, "Saved {w} × {h} PNG")?;
             0
         }
-        "grep" | "find" => grep(cmd, args, &mut out)?,
-        "apps" => apps(args, &mut out)?,
-        "disk" | "du" => disk(args, &mut out)?,
-        "clean" => clean_files(args, &mut out)?,
+        "grep" | "find" => grep(cmd, args, out)?,
+        "apps" => apps(args, out)?,
+        "disk" | "du" => disk(args, out)?,
+        "clean" => clean_files(args, out)?,
         #[cfg(windows)]
-        "recovery" => recovery(args, &mut out)?,
+        "recovery" => recovery(args, out)?,
         _ => return Err(invalid("Unknown command. Use piro --help")),
-    };
-    out.flush()?;
-    Ok(status)
+    })
 }
 
 fn grep(cmd: &str, mut args: Args<'_>, out: &mut dyn Write) -> io::Result<u8> {

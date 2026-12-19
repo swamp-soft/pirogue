@@ -105,7 +105,7 @@ impl Find {
             return Ok(self.root.clone());
         }
         let p = PathBuf::from(&self.location);
-        p.is_absolute().then_some(p).ok_or(())
+        pirogue::files::absolute(&p).then_some(p).ok_or(())
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some(res) = Job::poll(&mut self.running) {

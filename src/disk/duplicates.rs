@@ -2,9 +2,9 @@
 //! byte comparison. Hash only sizes repeated in the index. For large files,
 //! use a cheap head/tail check to avoid most full reads.
 use super::{Id, Kind, Metric, Scan, native};
+use crate::fs::File;
 use crate::job::{Control, threads};
 use serde::Serialize;
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -96,7 +96,17 @@ impl Scan {
     }
 
     fn hash_files(&self, files: &[Id], quick: bool, ctl: &Control) -> io::Result<Vec<Key>> {
+        #[cfg(target_arch = "wasm32")]
+        let mut keys: Vec<_> = {
+            let mut buf = vec![0; BUFFER];
+            files
+                .iter()
+                .filter_map(|&id| self.digest(id, quick, &mut buf, ctl).ok())
+                .collect()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let next = AtomicUsize::new(0);
+        #[cfg(not(target_arch = "wasm32"))]
         let mut keys = std::thread::scope(|scope| -> io::Result<Vec<Key>> {
             let mut workers = Vec::new();
             for i in 0..threads().min(files.len()).min(4) {

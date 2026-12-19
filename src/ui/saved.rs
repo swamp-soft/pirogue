@@ -3,16 +3,22 @@
 //! data that each page checks again before use. A missing or damaged file
 //! only loses the preferences, and a file written by a newer Pirogue is left
 //! untouched. Capture runs (`--qa-shot`) neither read nor write it.
+#[cfg(not(target_arch = "wasm32"))]
 use crate::Options;
 use eframe::egui;
+use pirogue::files::{absolute, unsafe_char};
+#[cfg(not(target_arch = "wasm32"))]
 use pirogue::{
-    files::{read_limited, regular, unsafe_char},
+    files::{read_limited, regular},
     state::{lock, private, root},
 };
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
     path::{Path, PathBuf},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    io::{self, Write},
     time::Duration,
 };
 
@@ -64,7 +70,7 @@ impl Saved {
     }
     /// An absolute folder that still exists.
     pub fn folder(&self, key: &str) -> Option<PathBuf> {
-        Some(PathBuf::from(self.get(key)?)).filter(|p| p.is_absolute() && p.is_dir())
+        Some(PathBuf::from(self.get(key)?)).filter(|p| absolute(p) && p.is_dir())
     }
     /// Store a value. Unknown keys and unprintable values are ignored.
     pub fn set(&mut self, key: &str, value: impl ToString) {
@@ -79,7 +85,7 @@ impl Saved {
         self.set(key, if on { "1" } else { "0" });
     }
     pub fn set_path(&mut self, key: &str, path: &Path) {
-        if path.is_absolute()
+        if absolute(path)
             && let Some(text) = path.to_str()
         {
             self.set(key, text);
@@ -112,10 +118,12 @@ impl Saved {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Store {
     dir: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Store {
     pub fn local() -> io::Result<Self> {
         Ok(Self {
@@ -293,6 +301,7 @@ fn page(name: &str) -> Option<crate::ui::Page> {
 /// Restore preferences into a new desktop window and save them when it
 /// closes. A capture does neither: it must look the same on every machine
 /// and must not change the user's preferences.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn attach(opts: &mut Options, store: io::Result<Store>) {
     if opts.shot.is_some() {
         return;
@@ -305,6 +314,7 @@ pub fn attach(opts: &mut Options, store: io::Result<Store>) {
 
 /// Apply remembered preferences to a fresh native window. Command-line
 /// choices always win.
+#[cfg(not(target_arch = "wasm32"))]
 fn restore(opts: &mut Options, saved: Saved) {
     if !opts.launch.explicit_theme
         && let Some(theme) = saved.get("theme").and_then(crate::ui::style::Theme::parse)

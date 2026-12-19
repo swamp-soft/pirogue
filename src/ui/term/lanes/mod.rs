@@ -3,6 +3,8 @@
 mod board;
 mod editor;
 mod event;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use super::{Icon, Monitor, Paint, Profile, Tab, Tabs, Terminal, Tone, color, monitor, w};
 use crate::ui::{
@@ -13,6 +15,7 @@ use editor::{Dialog, Form};
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use event::Notice;
 pub(super) use event::{Live, marker};
+use pirogue::clock::Instant;
 use pirogue::{
     files::{bytes, clean, invalid, label},
     job::Job,
@@ -21,12 +24,7 @@ use pirogue::{
         telemetry::{Feed, Reading, Sample, Usage},
     },
 };
-use std::{
-    collections::VecDeque,
-    io,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, io, path::Path, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {

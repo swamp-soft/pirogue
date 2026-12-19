@@ -1,18 +1,22 @@
 //! Local previews. Unknown files fall back to bounded source or hex; a file's
 //! extension never selects a shell verb or launches the file as a program.
 pub mod document;
+#[cfg(not(target_arch = "wasm32"))]
 mod pdf;
+#[cfg(not(target_arch = "wasm32"))]
 pub use pdf::pdf_worker;
+#[cfg(not(target_arch = "wasm32"))]
 mod pipe;
 pub mod scene;
+#[cfg_attr(target_arch = "wasm32", path = "video/web.rs")]
 pub mod video;
 use crate::{
     files::{invalid, read_limited, regular, unsafe_text_char},
+    fs::File,
     job::Control,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use std::{
-    fs::File,
     io::{self, Cursor, Read},
     path::Path,
 };
@@ -65,10 +69,25 @@ pub fn load(path: &Path, mode: Mode, texture_limit: usize, ctl: &Control) -> io:
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    #[cfg(target_arch = "wasm32")]
+    if matches!(mode, Mode::Auto | Mode::Page(_)) {
+        let what = match kind.as_str() {
+            "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpg" | "mpeg" => "Video",
+            "pdf" => "PDF",
+            "docx" | "docm" | "odt" | "rtf" | "doc" => "Document",
+            _ => "",
+        };
+        if !what.is_empty() {
+            return Err(invalid(format!(
+                "{what} previews work in the desktop app. This browser demo leaves them out."
+            )));
+        }
+    }
     let content = match mode {
         Mode::Hex => hex(file, size)?,
         Mode::Source(line) => source(file, size, line, ctl)?,
         Mode::Auto | Mode::Page(_) => match kind.as_str() {
+            #[cfg(not(target_arch = "wasm32"))]
             "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpg" | "mpeg" | "m2ts" | "flv" => {
                 Content::Video(video::probe(path, file, ctl)?)
             }
@@ -77,6 +96,7 @@ pub fn load(path: &Path, mode: Mode, texture_limit: usize, ctl: &Control) -> io:
                 &read_limited(file, 96 << 20)?,
                 ctl,
             )?),
+            #[cfg(not(target_arch = "wasm32"))]
             "pdf" => Content::Picture(pdf::render(
                 file,
                 if let Mode::Page(n) = mode { n } else { 1 },

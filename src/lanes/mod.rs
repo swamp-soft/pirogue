@@ -5,16 +5,13 @@ mod store;
 pub mod telemetry;
 
 use crate::{
-    files::{invalid, unsafe_char},
+    clock::{SystemTime, UNIX_EPOCH},
+    files::{absolute, invalid, unsafe_char},
     shell,
     terminal::Profile,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{io, path::PathBuf};
 
 pub use cli::{GUIDE, run};
 pub use store::{Lease, Store};
@@ -210,7 +207,7 @@ impl Lane {
         if !safe(&self.workspace, 40) {
             return Err(invalid("Use 1–40 visible characters for the workspace"));
         }
-        if !self.cwd.is_absolute() || !self.cwd.to_str().is_some_and(|s| safe(s, 4096)) {
+        if !absolute(&self.cwd) || !self.cwd.to_str().is_some_and(|s| safe(s, 4096)) {
             return Err(invalid(
                 "Choose an absolute working directory without control characters",
             ));
@@ -237,7 +234,7 @@ impl Lane {
     /// Resolve a fixed executable and structured arguments only at launch.
     pub fn program(&self) -> io::Result<(PathBuf, Vec<String>)> {
         self.validate()?;
-        if !self.cwd.is_dir() {
+        if !crate::fs::metadata(&self.cwd).is_ok_and(|m| m.is_dir()) {
             return Err(invalid(
                 "Working directory unavailable. Edit the lane to choose another folder.",
             ));

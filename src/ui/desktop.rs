@@ -58,6 +58,7 @@ struct Windows {
     focus_order: u64,
     applied: Theme,
     drag: Option<drag::Drag>,
+    #[cfg(not(target_arch = "wasm32"))]
     inbox: Option<crate::launch::Inbox>,
 }
 
@@ -65,7 +66,7 @@ impl Desktop {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         options: Options,
-        inbox: Option<crate::launch::Inbox>,
+        #[cfg(not(target_arch = "wasm32"))] inbox: Option<crate::launch::Inbox>,
     ) -> Self {
         let theme = options.theme;
         let persist = options.persist;
@@ -87,6 +88,7 @@ impl Desktop {
                 focus_order: 1,
                 applied: theme,
                 drag: None,
+                #[cfg(not(target_arch = "wasm32"))]
                 inbox,
             })),
             persist,
@@ -94,10 +96,32 @@ impl Desktop {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl Desktop {
+    /// The single window of the browser demo.
+    pub(super) fn window(&self, change: impl FnOnce(&mut Workbench)) {
+        if let Some(window) = self.state.lock().unwrap().live.first_mut() {
+            change(&mut window.app);
+        }
+    }
+}
+
 impl eframe::App for Desktop {
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+    /// A browser hands over the contents of dropped files. The demo has no use for them.
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        input.dropped_files.clear();
+        input.hovered_files.clear();
+    }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
         state.draw(ui, frame.gl().map(AsRef::as_ref));
+        // The browser demo keeps its one window.
+        #[cfg(not(target_arch = "wasm32"))]
         for child in state.live.iter().filter(|w| w.id != ROOT) {
             let weak = Arc::downgrade(&self.state);
             let gl = frame.gl().cloned();
@@ -114,10 +138,13 @@ impl eframe::App for Desktop {
         let mut state = self.state.lock().unwrap();
         if self.persist
             && let Some(front) = state.live.iter().max_by_key(|w| w.front)
-            && let Ok(store) = super::saved::Store::local()
         {
-            // A failed save only loses preferences.
-            let _ = store.save(&front.app.remember());
+            let saved = front.app.remember();
+            // A failed save only loses preferences. A browser page keeps none.
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = super::saved::Store::local().and_then(|store| store.save(&saved));
+            #[cfg(target_arch = "wasm32")]
+            drop(saved);
         }
         for window in &mut state.live {
             window.app.on_exit(gl);
@@ -172,6 +199,13 @@ impl Windows {
         Some(self.live.len() - 1)
     }
     fn sibling(&mut self, ctx: &Context, from: usize, position: Option<Pos2>) -> Option<usize> {
+        if cfg!(target_arch = "wasm32") {
+            self.live[from]
+                .app
+                .terminals
+                .warning("More windows need the desktop app.");
+            return None;
+        }
         let source = &self.live[from];
         let mut options = Options::at(source.app.root.clone());
         options.theme = source.app.theme;
@@ -300,6 +334,7 @@ impl Windows {
         ctx.request_repaint_of(ROOT);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn route(&mut self, ctx: &Context, mut opts: Options, origin: Option<String>) -> bool {
         let owner = origin
             .as_deref()
@@ -363,6 +398,7 @@ impl Windows {
     }
     fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>) {
         let ctx = &ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
         while let Some(incoming) = self.inbox.as_ref().and_then(|inbox| inbox.next()) {
             if let Some((options, origin, reply)) = incoming.take() {
                 let _ = reply.try_send(self.route(ctx, options, origin));

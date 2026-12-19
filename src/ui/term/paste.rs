@@ -2,6 +2,7 @@ use super::{
     Icon, Paint, Rect, Sense, Tab, Tabs, Ui, egui, input, paste_key, pos2, strong, vec2, w,
 };
 use crate::ui::style::sans;
+use pirogue::clock::Instant;
 use pirogue::{
     files::{self, clean},
     job::Job,
@@ -10,11 +11,10 @@ use pirogue::{
         copy,
     },
 };
-use std::{
-    collections::VecDeque,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+#[cfg(target_arch = "wasm32")]
+use std::path::PathBuf as TempPath;
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::TempPath;
 
 #[derive(Default)]

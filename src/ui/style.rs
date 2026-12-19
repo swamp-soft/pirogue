@@ -258,6 +258,8 @@ pub fn fonts(ctx: &Context) {
             vec![std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])).join("Fonts")]
         }
     };
+    #[cfg(target_arch = "wasm32")]
+    let roots: Vec<std::path::PathBuf> = Vec::new();
     #[cfg(unix)]
     let roots: Vec<std::path::PathBuf> = [
         #[cfg(target_os = "macos")]
@@ -278,6 +280,13 @@ pub fn fonts(ctx: &Context) {
     .into_iter()
     .map(Into::into)
     .collect();
+    // A page has no system fonts to read, so the demo carries small ones under the names that
+    // the lists below look for.
+    #[cfg(target_arch = "wasm32")]
+    for (name, data) in super::web::FONTS {
+        let data = std::sync::Arc::new(FontData::from_static(data));
+        defs.font_data.insert(name.to_owned(), data);
+    }
     // Cache by file so two families can share a face without another
     // file read or atlas entry. Only fixed, system-managed paths are used.
     let mut load = |files: &[&str]| -> Option<String> {
@@ -334,6 +343,9 @@ pub fn fonts(ctx: &Context) {
     ]);
     // Keep these small fallback faces in the desktop executable. A minimal
     // Linux install may have no Hangul, Arabic or Hebrew fonts at all.
+    #[cfg(target_arch = "wasm32")]
+    let fallbacks: [(&str, &'static [u8]); 0] = [];
+    #[cfg(not(target_arch = "wasm32"))]
     let fallbacks: [(&str, &'static [u8]); 3] = [
         (
             "hangul",
