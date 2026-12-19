@@ -228,16 +228,19 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     h.send(Event::Paste(format!("{command} shell")));
     h.send(enter());
     let root = h.tabs.tabs[0].term.child_pid();
-    let active_program = || session_programs(&[root]).unwrap().pop().unwrap().unwrap();
+    // None when a program exits during the lookup.
+    let active_program = || session_programs(&[root]).unwrap().pop().unwrap();
     let start = Instant::now();
     let process = loop {
         let name = active_program();
-        if name.starts_with("sample-task") {
-            break name;
+        if let Some(name) = &name
+            && name.starts_with("sample-task")
+        {
+            break name.clone();
         }
         assert!(
             start.elapsed() < Duration::from_secs(8),
-            "child launch: {name}"
+            "child launch: {name:?}"
         );
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -260,11 +263,11 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     let _ = review_frame(vec![Event::PointerMoved(pos), button(pos, true)]);
     let _ = review_frame(vec![button(pos, false)]);
     assert!(!h.tabs.closing());
-    assert_eq!(active_program(), process);
+    assert_eq!(active_program().as_ref(), Some(&process));
     h.send(Event::Text("exit".into()));
     h.send(enter());
     let start = Instant::now();
-    while active_program().starts_with("sample-task") {
+    while active_program().is_none_or(|name| name.starts_with("sample-task")) {
         assert!(start.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(25));
     }
