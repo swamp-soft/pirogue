@@ -10,18 +10,21 @@ mod platform;
 #[cfg(windows)]
 #[path = "cleanup/windows.rs"]
 mod platform;
+#[cfg(target_arch = "wasm32")]
+#[path = "cleanup/web.rs"]
+mod platform;
 #[cfg(windows)]
 pub mod recovery;
 
 use super::{Id, Kind, Scan, Stamp, native};
-use crate::files::{epoch, home, invalid, is_link, label, regular, unsafe_char};
+use crate::clock::SystemTime;
+use crate::files::{absolute, epoch, home, invalid, is_link, label, regular, unsafe_char};
+use crate::fs::{self, File};
 use crate::job::Control;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 pub const MAX_FILES: usize = 512;
 
@@ -37,11 +40,9 @@ pub struct Location {
 pub fn locations() -> Vec<Location> {
     let mut locations = Vec::new();
     let mut add = |name, path: PathBuf, cache| {
-        if path.is_absolute()
+        if absolute(&path)
             && path.parent().is_some()
-            && path
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_dir() && !is_link(&m))
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !is_link(&m))
         {
             locations.push(Location { name, path, cache });
         }
@@ -82,6 +83,10 @@ pub fn locations() -> Vec<Location> {
         add("User caches", home.join("Library/Caches"), true);
         add("Temporary files", std::env::temp_dir(), false);
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(home) = home() {
+        add("User cache", home.join(".cache"), true);
+    }
     locations
 }
 
@@ -89,7 +94,7 @@ fn protected(path: &Path) -> bool {
     let Some(name) = path.to_str() else {
         return true;
     };
-    if name.chars().any(unsafe_char) || !path.is_absolute() {
+    if name.chars().any(unsafe_char) || !absolute(path) {
         return true;
     }
     if path.components().any(|c| {
@@ -136,7 +141,7 @@ pub struct Item {
 
 impl Item {
     fn verify(&self) -> io::Result<File> {
-        if protected(&self.path) || self.path.canonicalize()? != self.path {
+        if protected(&self.path) || fs::canonicalize(&self.path)? != self.path {
             return Err(invalid("Protected or redirected path"));
         }
         let f = regular(&self.path)?;
@@ -286,7 +291,7 @@ pub fn plan_files(paths: &[PathBuf], ctl: &Control) -> io::Result<Plan> {
     }
     let parent = paths[0]
         .parent()
-        .filter(|p| p.is_absolute())
+        .filter(|p| absolute(p))
         .ok_or_else(|| invalid("Choose files inside a folder"))?;
     // Plan the folder's real path so the identity recheck compares like with like, and the
     // review shows where the files actually are when the folder was reached through a link.
@@ -359,7 +364,7 @@ impl Plan {
             hash.update(&item.stamp.modified_ns.to_le_bytes());
             #[cfg(windows)]
             hash.update(&item.stamp.id);
-            #[cfg(unix)]
+            #[cfg(not(windows))]
             hash.update(&item.stamp.id.to_le_bytes());
         }
         self.token = format!("TRASH {}", &hash.finalize().to_hex()[..10]);

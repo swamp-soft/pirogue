@@ -2,6 +2,7 @@
 //! batches and never wait for child work while holding a queue slot.
 use super::{FileId, Id, Kind, NONE, Node, ROOT, Record, Scan, Skipped, Stats, native};
 use crate::{
+    clock::Instant,
     files::{directory, invalid},
     job::{Control, threads},
 };
@@ -9,7 +10,6 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 const BATCH: usize = 384;
 
@@ -124,6 +124,7 @@ impl Build<'_> {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn collect(
         &mut self,
         options: Options,
@@ -155,33 +156,63 @@ impl Build<'_> {
                     return Err(io::Error::other("Disk reader stopped"));
                 }
             };
-            match event {
-                Event::Entries(parent, rows) => {
-                    let count = rows.len();
-                    let mut bytes = 0_u64;
-                    for item in rows {
-                        if self.tree.nodes.len() >= options.max_entries {
-                            self.tree.stats.truncated = true;
-                            self.tree.nodes[parent as usize].partial = true;
-                            return Ok(());
-                        }
-                        bytes = bytes.saturating_add(item.stamp.allocated);
-                        self.insert(parent, item);
-                    }
-                    ctl.add(count as u64, bytes);
-                }
-                Event::End(parent, skipped) => {
-                    active -= 1;
-                    let s = &mut self.tree.stats;
-                    s.links_skipped += skipped.links;
-                    s.mounts_skipped += skipped.mounts;
-                    s.special_skipped += skipped.special;
-                    s.errors += skipped.errors;
-                    self.tree.nodes[parent as usize].partial = skipped.errors > 0;
+            active -= usize::from(matches!(event, Event::End(..)));
+            if !self.take(event, options, ctl) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// The same walk without workers, for the browser demo's single thread.
+    #[cfg(target_arch = "wasm32")]
+    fn collect(&mut self, options: Options, ctl: &Control) -> io::Result<()> {
+        let (output, events) = crossbeam_channel::unbounded();
+        while let Some(id) = self.ready.pop_front() {
+            let (todo, input) = bounded(1);
+            let _ = todo.send(Work {
+                path: self.tree.path(id),
+                id,
+                expected: self.tree.node(id).stamp.id,
+            });
+            drop(todo);
+            worker(self.tree.volume, input, output.clone(), ctl);
+            for event in events.try_iter() {
+                if !self.take(event, options, ctl) {
+                    return Ok(());
                 }
             }
         }
         Ok(())
+    }
+
+    /// Record one worker's report. False once the entry limit is reached.
+    fn take(&mut self, event: Event, options: Options, ctl: &Control) -> bool {
+        match event {
+            Event::Entries(parent, rows) => {
+                let count = rows.len();
+                let mut bytes = 0_u64;
+                for item in rows {
+                    if self.tree.nodes.len() >= options.max_entries {
+                        self.tree.stats.truncated = true;
+                        self.tree.nodes[parent as usize].partial = true;
+                        return false;
+                    }
+                    bytes = bytes.saturating_add(item.stamp.allocated);
+                    self.insert(parent, item);
+                }
+                ctl.add(count as u64, bytes);
+            }
+            Event::End(parent, skipped) => {
+                let s = &mut self.tree.stats;
+                s.links_skipped += skipped.links;
+                s.mounts_skipped += skipped.mounts;
+                s.special_skipped += skipped.special;
+                s.errors += skipped.errors;
+                self.tree.nodes[parent as usize].partial = skipped.errors > 0;
+            }
+        }
+        true
     }
 }
 
@@ -215,6 +246,7 @@ pub fn scan(path: &Path, options: Options, ctl: &Control) -> io::Result<Scan> {
             ..Stats::default()
         },
     };
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::scope(|scope| -> io::Result<()> {
         let (todo, input) = bounded(options.workers);
         let (output, events) = bounded(options.workers * 2);
@@ -235,6 +267,14 @@ pub fn scan(path: &Path, options: Options, ctl: &Control) -> io::Result<Scan> {
         };
         build.collect(options, ctl, todo, events)
     })?;
+    #[cfg(target_arch = "wasm32")]
+    Build {
+        tree: &mut tree,
+        directories: HashSet::from([stamp.id]),
+        files: HashMap::new(),
+        ready: VecDeque::from([ROOT]),
+    }
+    .collect(options, ctl)?;
     ctl.check()?;
     tree.roll_up();
     tree.stats.elapsed_ms = start.elapsed().as_millis();

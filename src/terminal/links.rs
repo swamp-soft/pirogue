@@ -3,8 +3,9 @@
 //! ever names an existing local file or folder for Pirogue's own viewer. It
 //! never runs, launches or follows anything, and network paths are ignored so
 //! a lookup cannot stall on a remote share.
+use crate::files::absolute;
+use crate::fs;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A piece of one terminal row that may name a file, by column span.
@@ -251,7 +252,7 @@ pub fn resolve(candidates: &[Candidate], bases: &[PathBuf]) -> Option<(Candidate
         let Some(named) = expand(&c.text) else {
             continue;
         };
-        let tries: Vec<PathBuf> = if named.is_absolute() {
+        let tries: Vec<PathBuf> = if absolute(&named) {
             vec![named]
         } else if relative_ok(&named) {
             bases.iter().map(|b| b.join(&named)).collect()

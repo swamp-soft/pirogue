@@ -1,6 +1,7 @@
 //! Installed software, with provenance. Never infer launch or install time
 //! from file access timestamps and never execute registry command strings.
 mod filter;
+#[cfg(not(target_arch = "wasm32"))]
 mod steam;
 pub use filter::Filter;
 #[cfg(target_os = "linux")]
@@ -9,12 +10,16 @@ mod linux;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{manage, store};
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::{manage, store};
 #[cfg(windows)]
 mod windows;
 
 use crate::{
     disk::{self, Metric, ROOT},
-    files::{invalid, unsafe_char},
+    files::{absolute, invalid, unsafe_char},
     job::Control,
 };
 use serde::Serialize;
@@ -222,7 +227,7 @@ impl Program {
             .location
             .as_deref()
             .ok_or_else(|| invalid("No application directory was reported"))?;
-        if !root.is_absolute()
+        if !absolute(root)
             || root.parent().is_none()
             || root.to_string_lossy().chars().any(unsafe_char)
         {
@@ -261,6 +266,9 @@ pub fn inventory(ctl: &Control) -> io::Result<Inventory> {
     linux::read(&mut out, ctl)?;
     #[cfg(target_os = "macos")]
     macos::read(&mut out, ctl)?;
+    #[cfg(target_arch = "wasm32")]
+    web::read(&mut out);
+    #[cfg(not(target_arch = "wasm32"))]
     steam::read(&mut out, ctl)?;
     out.programs.sort_by_cached_key(|p| p.name.to_lowercase());
     ctl.check()?;

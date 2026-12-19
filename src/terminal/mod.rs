@@ -1,19 +1,22 @@
 //! One Alacritty state machine and a real PTY per tab. The parser never calls
 //! egui. A one-slot notification channel coalesces bursts from all tabs.
+#[cfg_attr(target_arch = "wasm32", path = "clipboard/web.rs")]
 pub mod clipboard;
 mod colors;
 pub mod copy;
 pub mod links;
 mod recipient;
+#[cfg(target_arch = "wasm32")]
+mod web;
 pub use colors::{Palette, Retint};
 pub use recipient::{session_programs, working_dirs};
 pub mod input;
 
+use crate::clock::{Duration, Instant};
 use crate::files::{invalid, regular};
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
-    event_loop::{EventLoop, EventLoopSender, Msg},
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
@@ -22,8 +25,12 @@ use alacritty_terminal::{
         ClipboardType, Config, Osc52, TermDamage, TermMode, cell::Cell, color::Colors,
         point_to_viewport, viewport_to_point,
     },
-    tty,
     vte::ansi::CursorShape,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use alacritty_terminal::{
+    event_loop::{EventLoop, EventLoopSender, Msg},
+    tty,
 };
 use crossbeam_channel::Sender;
 use std::io;
@@ -32,7 +39,8 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use std::time::{Duration, Instant};
+#[cfg(target_arch = "wasm32")]
+use web::{EventLoopSender, Msg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Profile {
@@ -56,6 +64,13 @@ impl Profile {
             }
         }
     }
+    /// The demo shell answers for every program. These paths only tell it which one to show.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn program(self) -> io::Result<(PathBuf, Vec<String>)> {
+        let name = if self == Self::Piro { "piro" } else { "bash" };
+        Ok((Path::new(crate::web::BIN).join(name), Vec::new()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn program(self) -> io::Result<(PathBuf, Vec<String>)> {
         if self == Self::Piro {
             let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
@@ -292,6 +307,8 @@ pub struct Terminal {
     session: String,
     size: Size,
     pub display: Display,
+    #[cfg(target_arch = "wasm32")]
+    host: web::Host,
 }
 
 impl Terminal {
@@ -343,6 +360,7 @@ impl Terminal {
     }
 
     /// Launch a trusted absolute executable path with explicit lane binding and OSC 52 policy.
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         path: &Path,
@@ -567,6 +585,9 @@ impl Terminal {
     /// Copy only invalidated rows. All layout and glyph rasterization happen
     /// after the PTY lock is released, even for a frame-sized redraw.
     pub fn refresh(&mut self) -> bool {
+        // Show what a key press printed in the same frame.
+        #[cfg(target_arch = "wasm32")]
+        self.pump();
         if !self.proxy.0.dirty.swap(false, Ordering::AcqRel) {
             return false;
         }

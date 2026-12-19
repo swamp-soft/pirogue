@@ -1,0 +1,19 @@
+# Alacritty's terminal state machine (alacritty_terminal 0.26.0, Apache-2.0) without the PTY,
+# the event loop and the threads, which don't exist in a browser. See ../README.md.
+[package]
+name = "alacritty_terminal"
+version = "0.26.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/alacritty/alacritty"
+publish = false
+autotests = false
+
+[dependencies]
+base64 = "0.22.0"
+bitflags = "2.4.1"
+log = "0.4"
+parking_lot = "0.12.0"
+regex-automata = "0.4.3"
+unicode-width = "0.2.0"
+vte = { version = "0.15.0", default-features = false, features = ["std", "ansi"] }

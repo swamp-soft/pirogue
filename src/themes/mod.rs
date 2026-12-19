@@ -2,7 +2,9 @@
 //! vendor the same dependency-free Rust source. See tools/sync_themes.py.
 mod suite;
 
-use crate::files::{invalid, label, regular as open_theme, unsafe_char};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::files::regular as open_theme;
+use crate::files::{invalid, label, unsafe_char};
 use std::{
     ffi::OsString,
     fmt::Write as _,
@@ -12,6 +14,12 @@ use std::{
     sync::LazyLock,
 };
 pub use suite::{Rgb, Theme, ThemeRegistry, sanitize_theme_id, shared_dir};
+
+/// The shared module reads custom themes with `std::fs`, and a browser has no folder of them.
+#[cfg(target_arch = "wasm32")]
+fn open_theme(_: &Path) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
 
 fn sanitize_meta(s: &str, max: usize) -> String {
     s.chars()

@@ -2,9 +2,10 @@
 //! previous work, and expensive sorting never runs in the paint callback.
 use pirogue::{
     files::{clean, directory, epoch, is_link},
+    fs,
     job::Control,
 };
-use std::{cmp::Ordering, ffi::OsString, fs, io, path::Path};
+use std::{cmp::Ordering, ffi::OsString, io, path::Path};
 
 const LIMIT: usize = 200_000;
 #[derive(Default)]

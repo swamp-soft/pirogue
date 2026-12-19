@@ -42,6 +42,9 @@ test documents to source control.
   `python3 tools/sync_themes.py ../hogwatch --sync`.
   `tools/installer.py` builds an optional suite from both release archives.
   `tools/bench.py` generates a disposable workload and checks the totals.
+- `web/` builds the same sources for a browser, with invented data from `src/web/`.
+  It has its own manifest and lock file. Read files through `crate::fs` and clocks
+  through `crate::clock`, which both builds provide. See [web/README.md](web/README.md).
 
 ## Review requirements
 
@@ -73,6 +76,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked --release --bins
 python3 tools/check_docs.py
+cargo check --locked --manifest-path web/Cargo.toml --target wasm32-unknown-unknown
 python3 tools/package.py --output target/candidate
 python3 tools/test_installer.py
 ```

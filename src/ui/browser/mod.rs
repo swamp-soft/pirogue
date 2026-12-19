@@ -18,9 +18,11 @@ use super::{
 };
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use listing::{Filter, Folder, Kind, Sort};
+use pirogue::clock::Instant;
 use pirogue::{
     disk::cleanup::MAX_FILES,
-    files::{bytes, clean, counted, date, invalid, is_link, label, roots},
+    files::{absolute, bytes, clean, counted, date, invalid, is_link, label, roots},
+    fs,
     job::Job,
     preview::Mode,
 };
@@ -29,7 +31,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use viewer::Viewer;
 
@@ -96,7 +98,7 @@ impl Browser {
     }
     pub fn receive(&mut self, path: PathBuf) {
         self.dropped = Some(Job::start("check dropped file", move |_| {
-            let meta = std::fs::symlink_metadata(&path)?;
+            let meta = fs::symlink_metadata(&path)?;
             if is_link(&meta) || !(meta.is_file() || meta.is_dir()) {
                 return Err(invalid("Drop a file or folder without links"));
             }
@@ -226,7 +228,11 @@ impl Browser {
         self.listing = Some(Job::start("folder entries", move |ctl| {
             Folder::read(&dir, ctl)
         }));
-        if self.viewer.as_ref().is_some_and(|v| !v.path.exists()) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| fs::metadata(&v.path).is_err())
+        {
             self.viewer = None;
             self.wide = false;
         }
@@ -419,7 +425,7 @@ impl Browser {
                 let requested = PathBuf::from(&self.address);
                 if self.address == label(&self.root) {
                     self.navigate(self.root.clone())
-                } else if requested.is_absolute() {
+                } else if absolute(&requested) {
                     self.visit(requested)
                 } else {
                     self.visit(self.root.join(requested))
@@ -974,8 +980,10 @@ impl Browser {
                 // A junction or a link to a folder opens its target folder. Listings never
                 // read through a link, so the address shows where the files really are.
                 Kind::Link => {
-                    match std::fs::canonicalize(&path) {
-                        Ok(target) if target.is_dir() => self.visit(target),
+                    match fs::canonicalize(&path) {
+                        Ok(target) if fs::metadata(&target).is_ok_and(|m| m.is_dir()) => {
+                            self.visit(target)
+                        }
                         Ok(_) => self.error = Some(
                             "Links to files are excluded from preview. Open the target instead."
                                 .into(),

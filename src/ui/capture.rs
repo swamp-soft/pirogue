@@ -2,12 +2,13 @@
 //! previous image, including if a path was replaced after parsing the CLI.
 use eframe::egui;
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+use pirogue::clock::Instant;
 use std::{
     fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub struct Capture {

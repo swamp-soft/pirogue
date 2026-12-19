@@ -73,6 +73,16 @@ impl Tab {
         }
     }
     fn keys(&mut self, ui: &Ui, event: &Event) {
+        // A browser reports these keys and then the clipboard event they cause. Act on the event.
+        #[cfg(target_arch = "wasm32")]
+        if let Event::Key {
+            key, modifiers: m, ..
+        } = event
+            && (matches!(key, Key::C | Key::X | Key::V) && (m.ctrl || m.mac_cmd) && !m.alt
+                || *key == Key::Insert && m.shift)
+        {
+            return;
+        }
         let mode = self.term.display.mode;
         let m = ui.input(|i| i.modifiers);
         if matches!(

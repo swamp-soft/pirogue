@@ -4,12 +4,9 @@ use super::{Entry, LIMIT, Lane, Phase, Pulse, Signal, Status, now_ms};
 use crate::files::{invalid, read_limited, regular};
 use crate::state::{Locked, lock, private};
 use serde::{Deserialize, Serialize};
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-    thread,
-    time::Duration,
-};
+use std::{io, path::PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::Write, thread, time::Duration};
 
 #[cfg(any(unix, test))]
 use std::fs;
@@ -106,7 +103,11 @@ impl Store {
     fn update<T>(&self, f: impl FnOnce(&mut Vec<Entry>) -> io::Result<T>) -> io::Result<T> {
         self.prepare(true)?;
         let path = self.0.join("write.lock");
+        #[cfg(target_arch = "wasm32")]
+        let guard = lock(&path)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let mut guard = lock(&path)?;
+        #[cfg(not(target_arch = "wasm32"))]
         for _ in 0..50 {
             if guard.is_some() {
                 break;
@@ -127,13 +128,22 @@ impl Store {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("The lane file is full"));
         }
+        self.persist(&bytes)?;
+        Ok(value)
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn persist(&self, bytes: &[u8]) -> io::Result<()> {
+        crate::fs::write(self.path(), bytes)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn persist(&self, bytes: &[u8]) -> io::Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
-        tmp.write_all(&bytes)?;
+        tmp.write_all(bytes)?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.path()).map_err(|e| e.error)?;
         #[cfg(unix)]
         std::fs::File::open(&self.0)?.sync_all()?;
-        Ok(value)
+        Ok(())
     }
     fn guard_path(&self, id: &str) -> PathBuf {
         self.0.join(format!("lane-{id}.lock"))

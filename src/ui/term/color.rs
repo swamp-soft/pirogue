@@ -227,21 +227,24 @@ impl Editor {
                     if w::action(ui, p, Icon::Close, "Cancel", Tone::Quiet).clicked() {
                         result = Some(Action::Cancel);
                     }
-                    ui.menu_button("Move tab", |ui| {
-                        if ui.button("New window").clicked() {
-                            result = Some(Action::Move(None));
-                            ui.close();
-                        }
-                        if !windows.is_empty() {
-                            ui.separator();
-                        }
-                        for (to, title) in windows {
-                            if ui.button(title).clicked() {
-                                result = Some(Action::Move(Some(*to)));
+                    // The browser demo has one window to keep a tab in.
+                    if !cfg!(target_arch = "wasm32") {
+                        ui.menu_button("Move tab", |ui| {
+                            if ui.button("New window").clicked() {
+                                result = Some(Action::Move(None));
                                 ui.close();
                             }
-                        }
-                    });
+                            if !windows.is_empty() {
+                                ui.separator();
+                            }
+                            for (to, title) in windows {
+                                if ui.button(title).clicked() {
+                                    result = Some(Action::Move(Some(*to)));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled_ui(ok, |ui| {

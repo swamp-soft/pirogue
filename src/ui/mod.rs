@@ -13,6 +13,8 @@ pub(crate) mod saved;
 mod storage;
 pub mod style;
 mod term;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod widgets;
 
 use apps::Apps;
@@ -90,7 +92,7 @@ pub struct Workbench {
     logo_theme: Theme,
     page: Page,
     theme: Theme,
-    opened: std::time::Instant,
+    opened: pirogue::clock::Instant,
     apps: Apps,
     browser: browser::Browser,
     find: find::Find,
@@ -127,7 +129,7 @@ impl Workbench {
             logo_theme: opts.theme,
             page: opts.page,
             theme: opts.theme,
-            opened: std::time::Instant::now(),
+            opened: pirogue::clock::Instant::now(),
             apps: Apps::default(),
             browser: browser::Browser::default(),
             find: find::Find::default(),
@@ -490,7 +492,9 @@ impl Workbench {
         let y = rect.center().y;
         ui.painter()
             .circle_filled(pos2(rect.left() + 5., y), 3.3, p.accent);
-        let os = if cfg!(windows) {
+        let os = if cfg!(target_arch = "wasm32") {
+            "Browser demo with example data"
+        } else if cfg!(windows) {
             "Windows"
         } else if cfg!(target_os = "macos") {
             "macOS"
@@ -734,6 +738,8 @@ impl Workbench {
                 },
             );
         }
+        #[cfg(target_arch = "wasm32")]
+        self.terminals.pump(ctx, p);
         if let Some(capture) = &mut self.capture {
             capture.update(
                 ctx,
@@ -850,6 +856,9 @@ pub fn app_icon(theme: Theme) -> egui::IconData {
         rgba: logo_rgba(theme).to_vec(),
     }
 }
+
+#[cfg(test)]
+mod keyboard_tests;
 
 #[cfg(test)]
 mod header_tests {

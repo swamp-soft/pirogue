@@ -1,7 +1,10 @@
 //! Parallel, bounded search for the CLI and the workbench. Each worker keeps
 //! a reusable input slab. Whole slabs without a literal match skip line parsing.
+use crate::clock::Instant;
 use crate::files::{clean_text, directory, invalid, is_link, open_enumerated};
+use crate::fs;
 use crate::job::{Control, threads};
+#[cfg(not(target_arch = "wasm32"))]
 use ignore::{WalkBuilder, WalkState};
 use memchr::{memchr, memchr_iter, memmem::Finder, memrchr};
 use regex::bytes::{Regex, RegexBuilder};
@@ -12,7 +15,6 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
-use std::time::Instant;
 
 const BLOCK: usize = 256 * 1024;
 const MAX_LINE: usize = 2 * 1024 * 1024;
@@ -306,6 +308,45 @@ impl Worker {
     }
 }
 
+/// The walk below, over the browser demo's in-memory files. `ignore` can match rules there, but
+/// its walker reads a real disk.
+#[cfg(target_arch = "wasm32")]
+fn walk(
+    run: &Run<'_>,
+    dir: &Path,
+    rules: &mut Vec<ignore::gitignore::Gitignore>,
+    worker: &mut Worker,
+) {
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+    if !run.q.no_ignore
+        && let Ok(text) = fs::read_to_string(dir.join(".gitignore"))
+    {
+        for line in text.lines() {
+            let _ = builder.add_line(None, line);
+        }
+    }
+    let count = rules.len();
+    rules.extend(builder.build());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if run.stopped() {
+            break;
+        }
+        let (path, name) = (entry.path(), entry.file_name());
+        let folder = entry.file_type().is_ok_and(|t| t.is_dir());
+        let hidden = name.as_encoded_bytes().starts_with(b".") && !run.q.hidden;
+        let ignored = rules.iter().rev().map(|r| r.matched(&path, folder));
+        if hidden || name == ".git" || ignored.into_iter().any(|m| m.is_ignore()) {
+            continue;
+        }
+        if folder {
+            walk(run, &path, rules, worker);
+        } else if run.visit(&path, worker).is_err() {
+            run.out.errors.fetch_add(1, Relaxed);
+        }
+    }
+    rules.truncate(count);
+}
+
 /// Stop as soon as one more hit than the limit is observed. Results are
 /// sorted after collection. A capped parallel search returns a subset.
 pub fn search(root: &Path, query: &Query, control: &Control) -> io::Result<Results> {
@@ -318,50 +359,60 @@ pub fn search(root: &Path, query: &Query, control: &Control) -> io::Result<Resul
         q: query,
         ctl: control,
     };
-    let meta = root.symlink_metadata()?;
+    let meta = fs::symlink_metadata(root)?;
     if is_link(&meta) {
         return Err(invalid("Search roots must not be links or reparse points"));
     }
     if meta.is_file() {
         run.visit(root, &mut Worker::new(matcher))?;
     } else {
-        let mut walk = WalkBuilder::new(directory(root)?);
-        walk.standard_filters(!query.no_ignore)
-            .parents(false)
-            .git_global(false)
-            .require_git(false)
-            .hidden(!query.hidden)
-            .follow_links(false)
-            .same_file_system(true)
-            .threads(query.workers)
-            .filter_entry(|e| {
-                let include = e.depth() == 0 || e.file_name() != ".git";
-                #[cfg(windows)]
-                let include = include
-                    && (!e.file_type().is_some_and(|t| t.is_dir())
-                        || e.path().symlink_metadata().is_ok_and(|m| !is_link(&m)));
-                include
-            });
-        walk.build_parallel().run(|| {
-            let mut worker = Worker::new(matcher.clone());
-            let run = &run;
-            Box::new(move |result| {
-                if run.stopped() {
-                    return WalkState::Quit;
-                }
-                let failed = match result {
-                    Ok(e) if e.file_type().is_some_and(|kind| kind.is_file()) => {
-                        run.visit(e.path(), &mut worker).is_err()
+        #[cfg(target_arch = "wasm32")]
+        walk(
+            &run,
+            &directory(root)?,
+            &mut Vec::new(),
+            &mut Worker::new(matcher),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut walk = WalkBuilder::new(directory(root)?);
+            walk.standard_filters(!query.no_ignore)
+                .parents(false)
+                .git_global(false)
+                .require_git(false)
+                .hidden(!query.hidden)
+                .follow_links(false)
+                .same_file_system(true)
+                .threads(query.workers)
+                .filter_entry(|e| {
+                    let include = e.depth() == 0 || e.file_name() != ".git";
+                    #[cfg(windows)]
+                    let include = include
+                        && (!e.file_type().is_some_and(|t| t.is_dir())
+                            || e.path().symlink_metadata().is_ok_and(|m| !is_link(&m)));
+                    include
+                });
+            walk.build_parallel().run(|| {
+                let mut worker = Worker::new(matcher.clone());
+                let run = &run;
+                Box::new(move |result| {
+                    if run.stopped() {
+                        return WalkState::Quit;
                     }
-                    Ok(_) => false,
-                    Err(_) => true,
-                };
-                if failed {
-                    run.out.errors.fetch_add(1, Relaxed);
-                }
-                WalkState::Continue
-            })
-        });
+                    let failed = match result {
+                        Ok(e) if e.file_type().is_some_and(|kind| kind.is_file()) => {
+                            run.visit(e.path(), &mut worker).is_err()
+                        }
+                        Ok(_) => false,
+                        Err(_) => true,
+                    };
+                    if failed {
+                        run.out.errors.fetch_add(1, Relaxed);
+                    }
+                    WalkState::Continue
+                })
+            });
+        }
     }
     control.check()?;
     let mut hits = out.hits.into_inner().unwrap_or_else(|e| e.into_inner());

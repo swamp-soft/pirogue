@@ -1,10 +1,10 @@
 //! Optional Hogwatch companion. Resolve only configured absolute paths or
 //! a binary next to the installed tools. Never search the inspected directory.
+#[cfg(not(target_arch = "wasm32"))]
 use pirogue::files::{invalid, is_link};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::{io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Monitor {
@@ -42,6 +42,7 @@ const FILE: &str = if cfg!(windows) {
     "hogwatch-tui"
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 fn checked(path: &Path) -> bool {
     if !path.is_absolute() || path.file_name() != Some(FILE.as_ref()) {
         return false;
@@ -82,6 +83,7 @@ fn installed_bundle(bin: &Path) -> Option<PathBuf> {
     checked(&candidate).then_some(candidate)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn locate(host: &Path, configured: Option<PathBuf>) -> io::Result<PathBuf> {
     if let Some(path) = configured {
         if checked(&path) {
@@ -116,6 +118,13 @@ fn locate(host: &Path, configured: Option<PathBuf>) -> io::Result<PathBuf> {
     )))
 }
 
+/// The demo shell explains the companion instead of running it.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn installed() -> io::Result<PathBuf> {
+    pirogue::shell::resolve_program(FILE)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn installed() -> io::Result<PathBuf> {
     locate(
         &std::env::current_exe()?,

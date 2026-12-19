@@ -53,16 +53,25 @@ impl<T: Send + 'static> Job<T> {
         let (tx, reply) = mpsc::sync_channel(1);
         let control = Control::default();
         let worker = control.clone();
-        let port = tx.clone();
-        let started = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let _ = port.send(work(&worker));
-            });
-        if let Err(e) = started {
-            let _ = tx.send(Err(e));
+        // A browser page has one thread, and everything the demo reads is already in memory.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (name, tx.send(work(&worker)));
+            Self { control, reply }
         }
-        Self { control, reply }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let port = tx.clone();
+            let started = std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    let _ = port.send(work(&worker));
+                });
+            if let Err(e) = started {
+                let _ = tx.send(Err(e));
+            }
+            Self { control, reply }
+        }
     }
 
     /// Take a completed job exactly once, leaving an in-flight job in place.

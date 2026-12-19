@@ -199,10 +199,12 @@ impl Review {
                 "Windows must offer recycling. Restore from the Recycle Bin or empty it separately to release space.",
             )
         };
-        #[cfg(unix)]
+        #[cfg(not(windows))]
         let (token, help) = (
             plan.token().to_string(),
-            if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "wasm32") {
+                "In this demo, the files leave the example project until you reload the page. The app moves them to the Recycle Bin or Trash."
+            } else if cfg!(target_os = "macos") {
                 "Move owned files to Trash. Use Finder to restore them."
             } else {
                 "Move owned files to your home Trash on the same filesystem. Use the desktop Trash to restore them or release space."
@@ -210,7 +212,7 @@ impl Review {
         );
         #[cfg(windows)]
         let blocked = plan.destination_blocked(self.win.store);
-        #[cfg(unix)]
+        #[cfg(not(windows))]
         let blocked: Option<&str> = None;
         if let Some(reason) = blocked {
             ui.colored_label(p.amber, reason);

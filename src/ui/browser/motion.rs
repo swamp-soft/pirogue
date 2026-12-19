@@ -1,11 +1,9 @@
 use super::gpu::{Draw, Gpu};
 use crate::ui::{icon::Icon, style::Paint, widgets as w};
 use eframe::egui::{self, Key, Rect, Sense, Ui, vec2};
+use pirogue::clock::Instant;
 use pirogue::preview::video::{Frame, Player, Video};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 pub(super) struct Motion {
     pub video: Video,

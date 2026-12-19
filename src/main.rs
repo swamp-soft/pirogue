@@ -1,14 +1,20 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// The browser demo has no launch options, so parts that only serve them have no caller there.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 mod launch;
 mod ui;
 
 use eframe::egui;
-use pirogue::files::{home, invalid};
 use pirogue::terminal::Profile;
-use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
 use ui::{Page, style::Theme};
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    pirogue::files::{home, invalid},
+    std::io::{self, Write},
+    std::process::ExitCode,
+};
 
 #[derive(Default)]
 pub struct Launch {
@@ -99,6 +105,7 @@ pub struct Options {
     persist: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn session_title(value: &std::ffi::OsStr) -> io::Result<String> {
     value
         .to_str()
@@ -109,6 +116,7 @@ fn session_title(value: &std::ffi::OsStr) -> io::Result<String> {
         .ok_or_else(|| invalid("Use 1 to 48 printable characters for --title"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse() -> io::Result<Options> {
     let mut args = std::env::args_os().skip(1);
     let cwd = std::env::current_dir().or_else(|e| home().ok_or(e))?;
@@ -304,6 +312,11 @@ fn parse() -> io::Result<Options> {
     Ok(options)
 }
 
+/// The browser demo has its own entry points in `ui/web.rs`.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
     // The PDF worker has a binary protocol and no interactive fallback.
     let worker = std::env::args_os()
@@ -331,6 +344,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn report(message: &str, error: bool) -> io::Result<()> {
     #[cfg(windows)]
     if !console_available(error) {
@@ -383,6 +397,7 @@ fn console_available(error: bool) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn start(worker: bool) -> io::Result<()> {
     if worker {
         return pirogue::preview::pdf_worker().map(|_| ());

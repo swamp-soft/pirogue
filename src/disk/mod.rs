@@ -8,6 +8,9 @@ mod native;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod native;
+#[cfg(target_arch = "wasm32")]
+#[path = "web.rs"]
+mod native;
 mod scan;
 
 use crate::files::label;
@@ -21,7 +24,7 @@ pub const ROOT: Id = 0;
 const NONE: Id = Id::MAX;
 #[cfg(windows)]
 type FileId = [u8; 16];
-#[cfg(unix)]
+#[cfg(not(windows))]
 type FileId = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -296,7 +299,7 @@ pub struct Summary {
 impl Scan {
     /// Reopen only regular files and compare handle identity, size and mtime
     /// to this snapshot. Hard links count once, but can't be cleanup targets.
-    fn reopen(&self, id: Id) -> std::io::Result<(std::fs::File, u64)> {
+    fn reopen(&self, id: Id) -> std::io::Result<(crate::fs::File, u64)> {
         let n = self
             .nodes
             .get(id as usize)
@@ -312,7 +315,7 @@ impl Scan {
         Ok((file, links))
     }
 
-    pub fn open_file(&self, id: Id) -> std::io::Result<std::fs::File> {
+    pub fn open_file(&self, id: Id) -> std::io::Result<crate::fs::File> {
         self.reopen(id).map(|(file, _)| file)
     }
 }
