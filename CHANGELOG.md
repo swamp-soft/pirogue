@@ -5,6 +5,7 @@
 - Updated the Windows and 3D preview libraries.
 - Updated the interface library (egui 0.38). Text now goes through a maintained font engine, which replaces the unmaintained `ttf-parser`. Building from source needs Rust 1.95.
 - A program that copies text the instant it receives your click is no longer blocked now and then.
+- Pirogue keeps its theme's colors when the system switches between light and dark while it is open.
 
 ## 0.3.0 · First public release
 

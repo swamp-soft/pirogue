@@ -124,7 +124,15 @@ impl Theme {
         ctx.add_widget_theme::<ButtonStyle>(ButtonFont);
         ctx.add_widget_theme::<CheckboxStyle>(ButtonFont);
         let p = self.paint();
-        let mut v = if self.tokens().light {
+        let light = self.tokens().light;
+        // egui keeps one style for light and one for dark, and follows the system between them.
+        // Pin the one this theme fills in, or a system that is or turns light shows egui's own.
+        ctx.set_theme(if light {
+            eframe::egui::Theme::Light
+        } else {
+            eframe::egui::Theme::Dark
+        });
+        let mut v = if light {
             Visuals::light()
         } else {
             Visuals::dark()
@@ -375,4 +383,31 @@ pub(super) fn headless(
     let mut out = ctx.run_ui(input, draw);
     out.textures_delta.clear();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{RawInput, Theme as System};
+
+    #[test]
+    fn colors_survive_the_system_switching_between_light_and_dark() {
+        let ctx = Context::default();
+        let frame = |system| {
+            let input = RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            };
+            headless(&ctx, input, |_| {});
+            ctx.global_style().visuals.panel_fill
+        };
+        frame(System::Dark);
+        for (id, other) in [("oled", System::Light), ("daylight", System::Dark)] {
+            let theme = Theme::parse(id).unwrap();
+            theme.apply(&ctx);
+            for system in [other, System::Dark, System::Light] {
+                assert_eq!(frame(system), theme.paint().base, "{id} with {system:?}");
+            }
+        }
+    }
 }
