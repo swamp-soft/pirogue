@@ -487,6 +487,31 @@ fn desktop_pty_interactions() {
             .iter()
             .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s == "copy-target"))
     );
+    // egui reports Ctrl+Shift+C as a plain key, not a copy. It still copies
+    // and never reaches the program as an interrupt.
+    for (point, pressed) in [(a, true), (b, false)] {
+        h.send(Event::PointerMoved(point));
+        h.send(button(point, pressed));
+    }
+    let out = h.send(Event::Key {
+        key: Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            ctrl: !cfg!(target_os = "macos"),
+            mac_cmd: cfg!(target_os = "macos"),
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        },
+    });
+    assert!(
+        out.platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s == "copy-target"))
+    );
 
     h.send(Event::MouseWheel {
         unit: MouseWheelUnit::Line,

@@ -330,7 +330,7 @@ impl Tab {
             Ok(text) if text.is_empty() => return,
             Ok(text) if follows => {
                 let n = text.chars().count();
-                ctx.copy_text(text);
+                crate::ui::copy::text(ctx, text);
                 format!("The program copied {n} characters")
             }
             Ok(_) => {

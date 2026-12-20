@@ -437,6 +437,26 @@ impl Windows {
         let app = &mut self.live[index].app;
         app.paint(ui, gl);
         self.applied = app.theme;
+        // Text fields copy through egui-winit, which writes the clipboard on
+        // this thread and gives up silently when another program holds it.
+        // Their copies go to the clipboard worker like every other copy.
+        #[cfg(all(windows, not(test)))]
+        {
+            let copies = ctx.output_mut(|o| {
+                let mut copies = Vec::new();
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::CopyText(text) => {
+                        copies.push(text.clone());
+                        false
+                    }
+                    _ => true,
+                });
+                copies
+            });
+            for text in copies {
+                crate::ui::copy::text(ctx, text);
+            }
+        }
         if app.close_permitted {
             self.close(ctx, index, gl);
             return;

@@ -2,6 +2,7 @@ mod apps;
 mod browser;
 mod capture;
 pub(crate) mod chrome;
+mod copy;
 mod desktop;
 pub use desktop::Desktop;
 mod find;
@@ -509,13 +510,22 @@ impl Workbench {
             Page::Search => self.find.status(),
             Page::Lanes => self.terminals.board_status(),
         };
-        let text = format!("{os}   /   {summary}");
+        // A copy result replaces the summary briefly in the window that copied.
+        let copied = copy::status(ui.ctx());
+        let text = match &copied {
+            Some(outcome) => format!("{os}   /   {}", outcome.message()),
+            None => format!("{os}   /   {summary}"),
+        };
         w::cell(
             ui,
             Rect::from_min_max(rect.min + vec2(17., 0.), rect.max - vec2(150., 0.)),
             &text,
             sans(12.),
-            p.secondary,
+            if copied.as_ref().is_some_and(copy::Outcome::failed) {
+                p.rose
+            } else {
+                p.secondary
+            },
         );
         let end = format!(
             "{}    ·    v{}",

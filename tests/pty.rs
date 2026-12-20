@@ -104,7 +104,7 @@ fn native_shell_survives_resize_and_interrupt() {
     term.select(row, col + 7, Side::Right, None);
     assert_eq!(term.copy().as_deref(), Some("test1234"));
     // A copy dismisses the selection, so the next Ctrl+C interrupts.
-    assert_eq!(term.copy_and_clear().as_deref(), Some("test1234"));
+    assert_eq!(term.copy_and_clear(true).as_deref(), Some("test1234"));
     assert_eq!(term.copy(), None);
     // Each step waits for what the shell shows. Ctrl+C is a key only while
     // the line editor reads input, so it goes once the typed line is echoed.

@@ -927,7 +927,7 @@ impl Browser {
                                 .filter(|e| self.selection.contains(&e.raw))
                                 .map(|e| label(&self.root.join(&e.raw)))
                                 .collect();
-                            ui.ctx().copy_text(paths.join("\n"));
+                            crate::ui::copy::text(ui.ctx(), paths.join("\n"));
                             ui.close();
                         }
                         ui.separator();
@@ -960,7 +960,7 @@ impl Browser {
                         }
                     }
                     if ui.button("Copy path").clicked() {
-                        ui.ctx().copy_text(label(&path));
+                        crate::ui::copy::text(ui.ctx(), label(&path));
                         ui.close();
                     }
                     if ui.button("Insert path in Terminal").clicked() {

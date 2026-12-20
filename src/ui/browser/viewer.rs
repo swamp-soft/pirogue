@@ -318,7 +318,7 @@ impl Viewer {
                     *full = !*full;
                 }
                 if copy && w::tool(ui, p, Icon::Copy, "Copy full path").clicked() {
-                    ui.ctx().copy_text(label(&self.path));
+                    crate::ui::copy::text(ui.ctx(), label(&self.path));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if external {

@@ -122,6 +122,13 @@ fn no_text() -> io::Error {
     invalid("The clipboard has no text")
 }
 
+/// Replace the system clipboard text for an explicit copy gesture. Call it
+/// from a worker. Another program can hold the clipboard for a while.
+#[cfg(windows)]
+pub fn write_text(text: &str, control: &Control) -> io::Result<()> {
+    platform::write_text(text, control)
+}
+
 /// Clipboard text for a program's read request that the user allowed. Run it off the UI thread.
 pub fn read_text(ctl: &Control) -> io::Result<String> {
     ctl.check()?;

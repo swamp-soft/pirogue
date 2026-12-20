@@ -6,12 +6,35 @@ use eframe::egui::{
 use pirogue::terminal::{clipboard::Mode, input};
 use std::time::Duration;
 
+/// Whether Insert is down. On Windows egui reports Ctrl+Insert as the same
+/// copy as Ctrl+C, without the key, so the window thread's own key state
+/// tells them apart. It is read while the copy is handled, right after the
+/// key went down; a missed Insert only keeps the Ctrl+C behavior.
+#[cfg(all(windows, not(test)))]
+fn insert_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_INSERT};
+    // SAFETY: reads this thread's keyboard state for one virtual key. No
+    // pointers or handles are involved.
+    let state = unsafe { GetKeyState(i32::from(VK_INSERT.0)) };
+    state < 0
+}
+
+/// Elsewhere egui reports Ctrl+Insert as a key, handled in `keys`.
+#[cfg(any(not(windows), test))]
+fn insert_held() -> bool {
+    false
+}
+
 #[derive(Default)]
 pub(super) struct Pointer {
     selecting: bool,
     reports: [bool; 3],
     previous: Option<(usize, usize)>,
     residual: f32,
+    /// Whether the frame on screen when this frame's keys arrived showed a
+    /// selection. The terminal refreshes before the keys are handled, and a
+    /// program can redraw the selection away in between.
+    pub painted: bool,
 }
 
 pub(super) struct Surface<'a> {
@@ -51,12 +74,17 @@ impl Tab {
         }
         self.term.type_bytes(bytes);
     }
-    pub(super) fn copy(&self, ctx: &egui::Context) -> bool {
-        if let Some(s) = self.term.copy_and_clear() {
-            ctx.copy_text(s);
-            true
-        } else {
-            false
+    /// Ctrl+C also means interrupt, so it copies only a selection that is
+    /// live or was highlighted on screen when the key arrived. Gestures that
+    /// only mean copy (`hidden`) also take a selection that the program has
+    /// since redrawn.
+    pub(super) fn copy(&self, ctx: &egui::Context, hidden: bool) -> bool {
+        match self.term.copy_and_clear(hidden) {
+            Some(text) => {
+                crate::ui::copy::text(ctx, text);
+                true
+            }
+            None => false,
         }
     }
     pub(super) fn focus(&mut self, focused: bool) {
@@ -122,7 +150,12 @@ impl Tab {
                     Key::End if m.shift => self.term.scroll(Scroll::Bottom),
                     Key::A if (m.ctrl && m.shift) || m.mac_cmd => self.term.select_all(),
                     Key::Insert if m.ctrl => {
-                        self.copy(ui.ctx());
+                        self.copy(ui.ctx(), true);
+                    }
+                    // egui reports only Ctrl+C itself as a copy. With Shift
+                    // the key only copies and never interrupts the program.
+                    Key::C if (m.ctrl || m.mac_cmd) && m.shift && !m.alt => {
+                        self.copy(ui.ctx(), true);
                     }
                     Key::Insert if m.shift => self.request(ui.ctx(), Mode::Paste),
                     Key::V if (m.ctrl || m.mac_cmd) && !m.alt => {
@@ -153,7 +186,9 @@ impl Tab {
             // Empty text means the composition was dismissed.
             Event::Ime(ImeEvent::Preedit { text, .. }) => self.ime.clone_from(text),
             Event::Copy => {
-                if !self.copy(ui.ctx()) && m.ctrl && !m.shift {
+                // Only Ctrl+C may interrupt. Ctrl+Insert only copies.
+                let interrupt = m.ctrl && !m.shift && !insert_held();
+                if !self.copy(ui.ctx(), !interrupt || self.pointer.painted) && interrupt {
                     self.term.type_bytes(vec![3]);
                 }
             }
@@ -278,6 +313,7 @@ impl Tab {
                             None
                         };
                         self.select_cell(y, x, side, ty);
+                        self.term.keep_selection();
                     }
                 }
                 Event::PointerMoved(pt) => {
@@ -360,10 +396,16 @@ impl Tab {
                 ui.ctx().request_repaint_after(Duration::from_millis(55));
             }
         }
-        if !mouse {
+        // Shift+right-click opens the menu over a mouse-capturing program.
+        // Keep it open after Shift is released.
+        if !mouse || s.response.context_menu_opened() {
+            let selected = self.term.has_selection();
             s.response.context_menu(|ui| {
-                if ui.button("Copy selection").clicked() {
-                    self.copy(ui.ctx());
+                if ui
+                    .add_enabled(selected, egui::Button::new("Copy selection"))
+                    .clicked()
+                {
+                    self.copy(ui.ctx(), true);
                     ui.close();
                 }
                 if ui.button("Paste").clicked() {

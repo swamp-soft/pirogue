@@ -1,7 +1,7 @@
 //! Windows Snipping Tool and other applications can publish a registered
 //! PNG, a packed DIB or a device bitmap for which Windows synthesizes a DIB.
 use super::{Content, Mode, Request, check_size, no_image, no_text};
-use crate::{files::invalid, terminal::input::TEXT_LIMIT};
+use crate::{files::invalid, job::Control, terminal::input::TEXT_LIMIT};
 use clipboard_win::{Clipboard, formats::*, is_format_avail, raw};
 use image::{
     DynamicImage, ImageDecoder, Limits, RgbaImage,
@@ -10,6 +10,7 @@ use image::{
 use std::{
     io::{self, Cursor},
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 const MAX_BYTES: usize = 160 * 1024 * 1024;
@@ -164,6 +165,122 @@ pub(super) fn read(req: Request, shortcut: bool) -> io::Result<Content> {
         }
     }
     Err(error)
+}
+
+/// Executable name of the process that owns a window, for messages only.
+fn program(window: *mut std::ffi::c_void) -> Option<String> {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, HWND},
+            System::Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+            UI::WindowsAndMessaging::GetWindowThreadProcessId,
+        },
+        core::PWSTR,
+    };
+    if window.is_null() {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: GetWindowThreadProcessId only reads the handle value. A stale
+    // or foreign handle yields 0 and the out parameter stays a local u32.
+    unsafe { GetWindowThreadProcessId(HWND(window), Some(&mut pid)) };
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    // SAFETY: the handle is closed on every path after use. The count is in
+    // UTF-16 units of our stack buffer and is bounded before slicing.
+    let path = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let found = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut n,
+        );
+        let _ = CloseHandle(process);
+        found.ok()?;
+        String::from_utf16_lossy(buf.get(..n as usize)?)
+    };
+    let name = std::path::Path::new(&path).file_name()?.to_string_lossy();
+    Some(crate::files::clean(&name))
+}
+
+fn holder() -> String {
+    use windows::Win32::System::DataExchange::GetOpenClipboardWindow;
+    // SAFETY: no arguments. The returned handle is only passed to `program`.
+    unsafe { GetOpenClipboardWindow() }
+        .ok()
+        .and_then(|window| program(window.0))
+        .unwrap_or_else(|| "Another program".into())
+}
+
+/// Open the clipboard, waiting with backoff while another program holds it.
+fn open_waiting(control: &Control, limit: Duration) -> io::Result<Option<Clipboard>> {
+    let start = Instant::now();
+    let mut pause = Duration::from_millis(4);
+    loop {
+        control.check()?;
+        match Clipboard::new() {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(_) if start.elapsed() < limit => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(80));
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+}
+
+/// Replace the clipboard text. Clipboard history, sync tools and password
+/// managers open the clipboard after every change, sometimes for longer than
+/// a UI thread can wait, so retry with backoff for about two seconds. A
+/// cancelled request never writes: a newer copy gesture replaced it.
+pub(super) fn write_text(text: &str, control: &Control) -> io::Result<()> {
+    let Some(guard) = open_waiting(control, Duration::from_secs(2))? else {
+        return Err(io::Error::other(format!(
+            "Clipboard is busy. {} is holding it. Copy again.",
+            holder()
+        )));
+    };
+    control.check()?;
+    raw::set_string(text)
+        .map_err(|_| io::Error::other("Windows refused the clipboard text. Copy again."))?;
+    // Read while the clipboard is still held, so a program that writes the
+    // moment it is released cannot hide behind this copy's number.
+    let written = raw::seq_num();
+    drop(guard);
+    // A tool that puts its own contents back makes a copy look ignored. Sync
+    // tools may also write the same text again, which is fine.
+    std::thread::sleep(Duration::from_millis(250));
+    if raw::seq_num() != written && !holds(text, control) {
+        let owner = raw::get_owner().and_then(|w| program(w.as_ptr()));
+        return Err(io::Error::other(format!(
+            "Copied, but {} replaced the clipboard right away",
+            owner.as_deref().unwrap_or("another program")
+        )));
+    }
+    Ok(())
+}
+
+/// Whether the clipboard holds exactly `text`. If it cannot be read in
+/// time, assume it does rather than report a false failure.
+fn holds(text: &str, control: &Control) -> bool {
+    let Ok(Some(_guard)) = open_waiting(control, Duration::from_millis(500)) else {
+        return true;
+    };
+    let mut out = Vec::new();
+    if raw::get_string(&mut out).is_err() {
+        return false;
+    }
+    while out.last() == Some(&0) {
+        out.pop();
+    }
+    out == text.as_bytes()
 }
 
 #[cfg(test)]

@@ -84,6 +84,7 @@ impl Terminal {
             child_pid: Some(demo.pid()),
             session: format!("{:032x}", u128::from_ne_bytes(seed)),
             size,
+            gesture: Default::default(),
             display: Display::default(),
             host: Host {
                 demo,
