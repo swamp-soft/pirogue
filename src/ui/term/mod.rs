@@ -1,5 +1,6 @@
 mod close;
 mod color;
+mod compose;
 mod interaction;
 mod lanes;
 mod links;
@@ -50,6 +51,7 @@ struct Tab {
     clipboard: paste::Flow,
     error: Option<String>,
     review: Option<paste::Review>,
+    composer: compose::Composer,
     draft: Option<String>,
     ime: String,
     focus: bool,
@@ -278,6 +280,7 @@ struct Startup {
     color: Option<[u8; 3]>,
     qa_tab: bool,
     qa_close: bool,
+    qa_compose: bool,
     command: Option<(PathBuf, Vec<String>)>,
     monitor: Option<Monitor>,
     split: Option<bool>,
@@ -471,7 +474,10 @@ impl Tabs {
         self.board.modal()
             || self.editor.is_some()
             || self.closing.is_some()
-            || self.tabs.iter().any(|t| t.review.is_some())
+            || self
+                .tabs
+                .iter()
+                .any(|t| t.review.is_some() || t.composer.open)
     }
     pub fn open_here(&mut self, p: Paint, dir: &Path) {
         self.pair = None;
@@ -565,10 +571,15 @@ impl Tabs {
             color,
             qa_tab,
             qa_close,
+            qa_compose: false,
             command,
             monitor,
             split,
         };
+    }
+    /// QA: open the composer with a sample draft in the first tab. Call after `prepare`.
+    pub fn compose_on_start(&mut self) {
+        self.startup.qa_compose = true;
     }
 
     fn start(&mut self, p: Paint, dir: &Path) {
@@ -581,6 +592,7 @@ impl Tabs {
             color,
             qa_tab,
             qa_close,
+            qa_compose,
             command,
             monitor,
             split,
@@ -620,6 +632,11 @@ impl Tabs {
         if qa_tab {
             self.edit_tab(self.active);
         }
+        if qa_compose && let Some(tab) = self.current() {
+            tab.composer.text =
+                "Summarize why the last test run failed.\nList the files you would change.".into();
+            tab.compose();
+        }
         if let Some(stacked) = split
             && !self.tabs.is_empty()
         {
@@ -658,6 +675,7 @@ impl Tabs {
                     clipboard: paste::Flow::default(),
                     error: None,
                     review: None,
+                    composer: compose::Composer::default(),
                     draft,
                     ime: String::new(),
                     focus: false,
@@ -743,8 +761,10 @@ impl Tabs {
         Some(tab)
     }
     fn shortcuts(&mut self, ui: &Ui, p: Paint, dir: &Path) {
+        let mut compose = false;
         ui.input_mut(|i| {
             let cs = Modifiers::CTRL | Modifiers::SHIFT;
+            compose = super::workbench_key(i, Key::Enter);
             if super::workbench_key(i, Key::R) {
                 self.edit_tab(self.active);
             }
@@ -794,6 +814,9 @@ impl Tabs {
             }
             self.points = self.points.clamp(10., 32.);
         });
+        if compose {
+            self.compose_active();
+        }
     }
 
     fn edit_tab(&mut self, id: u64) {
@@ -1067,6 +1090,7 @@ impl Tabs {
             }
         }
         self.confirm(ui.ctx(), p);
+        self.show_composer(ui.ctx(), p);
         self.show_editor(ui.ctx(), p);
     }
 }

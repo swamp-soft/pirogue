@@ -111,6 +111,23 @@ impl Tab {
         {
             return;
         }
+        // The key that closed the composer may still be held. Its repeats
+        // belong to that gesture, so a held Ctrl+Enter never runs the line
+        // it inserted. A release or a fresh press ends the hold.
+        if let Some(held) = self.composer.held
+            && let Event::Key {
+                key,
+                pressed,
+                repeat,
+                ..
+            } = event
+            && *key == held
+        {
+            if *pressed && *repeat {
+                return;
+            }
+            self.composer.held = None;
+        }
         let mode = self.term.display.mode;
         let m = ui.input(|i| i.modifiers);
         if matches!(
@@ -448,6 +465,15 @@ impl Tab {
                     ui.close();
                 }
                 if self.monitor.is_none() {
+                    let compose = if cfg!(target_os = "macos") {
+                        "Compose…    ⌘⇧Enter"
+                    } else {
+                        "Compose…    Ctrl+Shift+Enter"
+                    };
+                    if ui.button(compose).clicked() {
+                        self.compose();
+                        ui.close();
+                    }
                     if ui.button("Paste image    Ctrl+Shift+I").clicked() {
                         self.request(ui.ctx(), Mode::Image);
                         ui.close();

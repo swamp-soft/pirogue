@@ -174,6 +174,9 @@ impl Workbench {
                 (opts.title, opts.tab_color, opts.qa_tab),
                 opts.qa_close,
             );
+            if opts.qa_compose {
+                app.terminals.compose_on_start();
+            }
         }
         if app.page == Page::Files
             && app.pending_file.is_none()
@@ -1017,6 +1020,7 @@ mod header_tests {
             shot: None,
             qa_overlay: None,
             qa_close: false,
+            qa_compose: false,
             size: [900., 540.],
             native_frame: false,
             osc52: true,
