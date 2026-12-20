@@ -329,3 +329,56 @@ fn shift_enter_does_not_submit_a_windows_prompt() {
     term.type_bytes(b"exit\r".to_vec());
     wait(&mut term, Terminal::exited, "shell exit");
 }
+
+#[test]
+fn ctrl_backspace_and_ctrl_delete_remove_whole_words_at_the_prompt() {
+    use eframe::egui::{Key, Modifiers};
+    pirogue::initialize_process().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    let p = Palette::new([0; 16], 0xffffff, 0, 0xffffff);
+    let mut term = Terminal::start(
+        Path::new(env!("CARGO_BIN_EXE_piro")),
+        vec!["shell".into()],
+        dir.path(),
+        Size::new(100, 24, 8, 18),
+        p,
+        tx,
+    )
+    .unwrap();
+    wait(
+        &mut term,
+        |s| s.display.text().contains("history") && s.display.text().contains('>'),
+        "initial prompt",
+    );
+    let key =
+        |term: &Terminal, k, m| pirogue::terminal::input::key(k, m, term.display.mode).unwrap();
+    // Ctrl+Backspace is the byte of Ctrl+H. ConPTY reports it as Backspace
+    // with Ctrl, a word deletion; on Unix it stays a plain backspace.
+    term.type_bytes(b"echo alpha beta gamma".to_vec());
+    term.type_bytes(key(&term, Key::Backspace, Modifiers::CTRL));
+    term.type_bytes(b"\r".to_vec());
+    let erased = if cfg!(windows) {
+        "alpha beta"
+    } else {
+        "alpha beta gamm"
+    };
+    wait(
+        &mut term,
+        |s| s.display.text().lines().any(|l| l.trim() == erased),
+        "Ctrl+Backspace",
+    );
+    term.type_bytes(b"echo one two three".to_vec());
+    for _ in 0..2 {
+        term.type_bytes(key(&term, Key::ArrowLeft, Modifiers::CTRL));
+    }
+    term.type_bytes(key(&term, Key::Delete, Modifiers::CTRL));
+    term.type_bytes(b"\r".to_vec());
+    wait(
+        &mut term,
+        |s| s.display.text().lines().any(|l| l.trim() == "one three"),
+        "the middle word deleted",
+    );
+    term.type_bytes(b"exit\r".to_vec());
+    wait(&mut term, Terminal::exited, "shell exit");
+}
