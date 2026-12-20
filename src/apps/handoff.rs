@@ -3,8 +3,9 @@
 //! untrusted. A path reaches the platform as one value and is never parsed by
 //! a shell. Types known to run code are refused, so a click in the file list
 //! does not start a program or script. The list is a safeguard, not a
-//! sandbox: an ordinary document opens in its app. Every call can block: use
-//! a worker.
+//! sandbox: an ordinary document opens in its app. Web links from terminal
+//! output open in the default browser under the same rules. Every call can
+//! block: use a worker.
 use crate::files::{invalid, is_link};
 use std::{
     fs, io,
@@ -59,6 +60,15 @@ pub fn run(action: Handoff, path: &Path) -> io::Result<()> {
             }
         }
     }
+}
+
+/// Open an `http` or `https` address in the default browser. The address is
+/// untrusted terminal text. Callers validate it for display, and this checks
+/// it again, because any other scheme could start a program.
+pub fn open_url(url: &str) -> io::Result<()> {
+    let url = crate::terminal::address::web(url)
+        .ok_or_else(|| invalid("Only http and https links open in the browser"))?;
+    platform::open_url(url)
 }
 
 /// Types that run code when opened, on any platform: programs, scripts for
@@ -292,27 +302,41 @@ mod platform {
         unsafe { AssocIsDangerous(PCWSTR(ext.as_ptr())) }.as_bool()
     }
 
-    pub(super) fn open(path: &Path) -> io::Result<()> {
+    /// The default verb for one target, with no arguments, working
+    /// directory or elevation.
+    fn shell_open(target: &[u16], no_app: &str) -> io::Result<()> {
         let _com = Com::new()?;
-        let file = wide(path);
-        // SAFETY: the path is a NUL-terminated buffer that outlives the call.
-        // No arguments, working directory or elevation verb are supplied.
+        // SAFETY: `target` is a NUL-terminated buffer that outlives the call.
         let result = unsafe {
             ShellExecuteW(
                 None,
                 w!("open"),
-                PCWSTR(file.as_ptr()),
+                PCWSTR(target.as_ptr()),
                 None,
                 None,
                 SW_SHOWNORMAL,
             )
         };
-        if result.0 as usize <= 32 {
-            return Err(io::Error::other(
-                "Windows has no app for this file. Use Open with.",
-            ));
-        }
-        Ok(())
+        // Values above 32 mean success. The rest are SE_ERR_* codes.
+        Err(io::Error::other(match result.0 as usize {
+            33.. => return Ok(()),
+            27 | 31 => no_app.to_string(),
+            2 | 3 => "Windows could not find this item".to_string(),
+            5 => "Windows denied access to this item".to_string(),
+            code => format!("Windows could not open this item (error {code})"),
+        }))
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<()> {
+        shell_open(
+            &wide(path),
+            "Windows has no app for this file. Use Open with.",
+        )
+    }
+
+    pub(super) fn open_url(url: &str) -> io::Result<()> {
+        let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+        shell_open(&url, "Windows has no default browser")
     }
 
     pub(super) fn open_with(path: &Path) -> io::Result<()> {
@@ -377,6 +401,16 @@ mod platform {
     #[cfg(target_os = "macos")]
     pub(super) fn open(path: &Path) -> io::Result<()> {
         launch("/usr/bin/open", &[path.as_os_str()])
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_url(url: &str) -> io::Result<()> {
+        launch("/usr/bin/open", &[url.as_ref()])
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn open_url(url: &str) -> io::Result<()> {
+        launch("/usr/bin/xdg-open", &[url.as_ref()])
     }
 
     #[cfg(target_os = "macos")]
@@ -505,6 +539,22 @@ mod tests {
                 native(Path::new(r"\\?\UNC\server\share\a.txt")).unwrap(),
                 Path::new(r"\\server\share\a.txt")
             );
+        }
+    }
+
+    #[test]
+    fn only_web_addresses_reach_the_browser() {
+        // Refused before any platform call, so nothing opens here. The
+        // accepted forms are tested in `terminal::address`.
+        for url in [
+            "",
+            "file:///C:/Windows/notepad.exe",
+            "http:///C:/Windows/notepad.exe",
+            "https://user@",
+            "ms-settings:",
+            "https://a b",
+        ] {
+            assert!(open_url(url).is_err(), "{url:?}");
         }
     }
 }

@@ -30,11 +30,32 @@ pub(super) struct Links {
     found: Option<(usize, Candidate, Target)>,
     /// A link the user opened, waiting for the workbench to take it.
     pub open: Option<Target>,
+    /// The web link under the pointer. It takes precedence over file paths.
+    pub(super) web: Option<super::weblinks::Link>,
+    /// The web link under the last right-click, for the context menu.
+    pub(super) menu: Option<String>,
+    /// Browser handoffs in flight. Starting a browser can block, and on Linux
+    /// `xdg-open` can last as long as the browser it started, so they run side
+    /// by side, a few at most, and every result is read.
+    #[cfg(not(target_arch = "wasm32"))]
+    browsing: Vec<Job<()>>,
 }
+
+/// Browser handoffs that may run at once in one tab.
+#[cfg(not(any(test, target_arch = "wasm32")))]
+const BROWSING: usize = 4;
 
 impl Links {
     pub(super) fn clear(&mut self) {
+        self.web = None;
         self.request(None);
+    }
+    /// The web link at a cell, if the pointer is over one.
+    pub(super) fn web_at(&self, row: usize, col: usize) -> Option<&str> {
+        self.web
+            .as_ref()
+            .filter(|l| l.runs.iter().any(|(r, c)| *r == row && c.contains(&col)))
+            .map(|l| l.url.as_str())
     }
     /// The resolved link at a cell, if the pointer is over one.
     pub fn at(&self, row: usize, col: usize) -> Option<&Target> {
@@ -107,9 +128,54 @@ impl Links {
 }
 
 impl Tab {
+    /// Open a web link in the default browser on a worker. Tests and the
+    /// browser demo hand it to egui instead, which records it or opens a tab.
+    pub(super) fn open_web(&mut self, ctx: &egui::Context, url: String) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        {
+            // The next frame starts watching the worker.
+            ctx.request_repaint();
+            if self.links.browsing.len() >= BROWSING {
+                self.error = Some("Wait for the links already opening.".into());
+                return;
+            }
+            self.links.browsing.push(Job::start("open link", move |_| {
+                pirogue::apps::handoff::open_url(&url)
+            }));
+        }
+    }
     /// Track the path under the pointer. `cell` is `None` when the pointer is elsewhere.
     pub(super) fn hover_link(&mut self, ctx: &egui::Context, cell: Option<(usize, usize)>) {
         self.links.reap();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut failed = None;
+            self.links
+                .browsing
+                .retain_mut(|job| match job.try_result() {
+                    Some(Err(e)) => {
+                        failed = Some(e);
+                        false
+                    }
+                    Some(Ok(())) => false,
+                    None => true,
+                });
+            if let Some(e) = failed {
+                self.error = Some(pirogue::files::clean(&e.to_string()));
+            }
+            if !self.links.browsing.is_empty() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        // A web address needs no lookup, and is never also a local path.
+        self.links.web =
+            cell.and_then(|(row, col)| super::weblinks::at(&self.term.display, row, col));
+        if self.links.web.is_some() {
+            self.links.request(None);
+            return;
+        }
         let requested = cell.and_then(|(row, col)| {
             let line = self.term.display.lines.get(row)?;
             let candidates = links::candidates(line, col);
@@ -147,6 +213,26 @@ impl Tab {
         cell: Vec2,
         color: egui::Color32,
     ) {
+        if let Some(link) = &self.links.web {
+            for (row, cols) in &link.runs {
+                let y = rect.top() + (*row as f32 + 1.) * cell.y - 1.5;
+                let x = |col: usize| rect.left() + col as f32 * cell.x;
+                painter.hline(x(cols.start)..=x(cols.end), y, Stroke::new(1_f32, color));
+            }
+            if ui.input(|i| opens(&i.modifiers)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let key = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+            response.clone().on_hover_text_at_pointer(format!(
+                "{key}+click to open in your browser\n{}",
+                link.url
+            ));
+            return;
+        }
         let Some((row, c, target)) = &self.links.found else {
             return;
         };
