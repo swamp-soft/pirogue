@@ -34,6 +34,7 @@ pub enum Icon {
     Panel,
     Layers,
     Maximize,
+    External,
 }
 
 pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, c: Color32) {
@@ -225,6 +226,11 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, c: Color32) {
         Fit => {
             rect(3., 5., 18., 14., 2.);
             rect(8., 9., 8., 6., 1.);
+        }
+        External => {
+            line(&[[10., 4.], [4., 4.], [4., 20.], [20., 20.], [20., 14.]]);
+            seg(11., 13., 20., 4.);
+            line(&[[13., 4.], [20., 4.], [20., 11.]]);
         }
         Maximize => {
             for a in [-1., 1.] {

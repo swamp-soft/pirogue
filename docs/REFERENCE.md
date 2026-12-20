@@ -280,6 +280,14 @@ pirogue --apps
 - Inspect PNG, JPEG, WebP, GIF and BMP stills. Orbit OBJ, STL and supported embedded GLB
   geometry by dragging. Shift+drag pans. The mesh viewer limits scenes to one million
   triangles and does not fetch external assets.
+- Right-click an item for **Open in default app**, **Open with…** (Windows) or **Show in
+  Explorer** (Finder on a Mac, the containing folder on Linux). The preview toolbar has
+  **Open in default app** and **Show** buttons. Pirogue refuses programs, scripts and
+  other types known to run code when opened, and it does not follow links. The check is
+  a safeguard, not a sandbox: an ordinary document opens in its app, whose own
+  protections apply. On Linux and macOS any file with an executable bit is refused,
+  so a drive that marks every file executable, such as some exFAT or network mounts,
+  cannot open files this way.
 - Local video previews are silent. Decoding requires trusted FFmpeg 7+ and ffprobe
   builds with the `fd` protocol. Put both tools in one folder and set
   `PIROGUE_MEDIA_DIR` to its absolute path if necessary. Pirogue checks the Scoop

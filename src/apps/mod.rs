@@ -2,6 +2,8 @@
 //! from file access timestamps and never execute registry command strings.
 mod filter;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod handoff;
+#[cfg(not(target_arch = "wasm32"))]
 mod steam;
 pub use filter::Filter;
 #[cfg(target_os = "linux")]
