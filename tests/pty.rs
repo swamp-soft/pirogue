@@ -368,6 +368,13 @@ fn ctrl_backspace_and_ctrl_delete_remove_whole_words_at_the_prompt() {
         |s| s.display.text().lines().any(|l| l.trim() == erased),
         "Ctrl+Backspace",
     );
+    // Until the next prompt the terminal is not in raw mode, so its line
+    // editing rather than the shell's would read these keys.
+    wait(
+        &mut term,
+        |s| waiting(s, erased, "", ""),
+        "the prompt after Ctrl+Backspace",
+    );
     term.type_bytes(b"echo one two three".to_vec());
     for _ in 0..2 {
         term.type_bytes(key(&term, Key::ArrowLeft, Modifiers::CTRL));
