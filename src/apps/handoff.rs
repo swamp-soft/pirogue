@@ -391,6 +391,11 @@ mod platform {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// How long the platform's opener may take to report a failure.
+    const PATIENCE: Duration = Duration::from_secs(5);
 
     /// Executable files, and types the desktop runs or installs when opened.
     pub(super) fn runs_code(path: &Path, meta: &fs::Metadata) -> bool {
@@ -398,13 +403,34 @@ mod platform {
     }
 
     fn launch(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
-        let status = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
+        let mut command = Command::new(program);
+        command.args(args);
+        settle(command, PATIENCE)
+    }
+
+    /// Run an opener and report whether it failed within `patience`. Without a
+    /// desktop service to hand the item to, `xdg-open` runs the app itself and
+    /// lasts as long as the app does. One still running has done its part. The
+    /// thread stays to collect it when it ends.
+    pub(super) fn settle(mut command: Command, patience: Duration) -> io::Result<()> {
+        let (tx, ended) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("opener".into())
+            .spawn(move || {
+                let _ = tx.send(
+                    command
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                );
+            })?;
+        let opened = match ended.recv_timeout(patience) {
+            Ok(status) => status?.success(),
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
+        };
+        if !opened {
             return Err(io::Error::other("The desktop could not open this item"));
         }
         Ok(())
@@ -445,6 +471,44 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An opener that runs the app itself lasts as long as the app. The one
+    /// here waits for a file that only appears after the call has returned.
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_keeps_running_is_not_waited_for() {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let sh = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]).current_dir(dir.path());
+            command
+        };
+        // The opener gives up by itself if this test fails before then.
+        let script = "i=0; while [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; \
+                      [ -e go ] && : > ended";
+        platform::settle(sh(script), Duration::ZERO).unwrap();
+        // It was left running, not stopped.
+        assert!(!dir.path().join("ended").exists());
+        fs::write(dir.path().join("go"), "").unwrap();
+        let long = Duration::from_secs(60);
+        let start = Instant::now();
+        while !dir.path().join("ended").exists() {
+            assert!(start.elapsed() < long, "the opener did not go on");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // A failure that shows in time is reported.
+        platform::settle(sh("exit 0"), long).unwrap();
+        let err = platform::settle(sh("exit 3"), long).unwrap_err();
+        assert!(err.to_string().contains("could not open"), "{err}");
+        let missing = Command::new(dir.path().join("missing"));
+        let err = platform::settle(missing, long).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn programs_scripts_links_and_folders_never_open() {
