@@ -110,6 +110,30 @@ impl<'a> Harness<'a> {
     }
 }
 
+/// Copy an executable from another process. Written here, the copy's open
+/// descriptor could reach a child that another test thread is forking, and on
+/// Linux running the copy fails with "Text file busy" until that child execs.
+pub(super) fn copy_exe(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    assert!(
+        std::process::Command::new("cp")
+            .arg(from)
+            .arg(to)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(not(unix))]
+    std::fs::copy(from, to).unwrap();
+}
+
+/// The screen text without row breaks. A long path wraps at a column that
+/// depends on the temporary folder's name and the font, so look for it here.
+/// Each row is trimmed, so a wrap after a space drops it: search without one.
+fn unwrapped(term: &Terminal) -> String {
+    term.display.text().replace('\n', "")
+}
+
 /// Run `script` in `/bin/sh` with raw input, so the program sees each byte as it arrives.
 #[cfg(unix)]
 fn raw_program<'a>(root: &'a Path, script: &str) -> Harness<'a> {
@@ -431,7 +455,7 @@ fn desktop_pty_interactions() {
     h.send(Event::Paste("cat ".into()));
     h.frame(vec![], vec![Dropped(path.clone())]);
     // Dropping a path inserts a quoted argument without pressing Enter.
-    h.wait("dropped path", |t| t.display.text().contains("two.txt"));
+    h.wait("dropped path", |t| unwrapped(t).contains("two.txt"));
     assert!(!h.tabs.tabs[0].term.display.text().contains("copy-target"));
     h.send(enter());
     // The Windows console hides the cursor while it repaints, and the IME area below needs one.
@@ -555,10 +579,10 @@ fn desktop_pty_image() {
         }),
     );
     h.wait("quoted PNG argument", |term| {
-        term.display.text().contains(".png'")
+        unwrapped(term).contains(".png'")
     });
     assert!(path.exists());
-    let terminal = h.tabs.tabs[0].term.display.text();
+    let terminal = unwrapped(&h.tabs.tabs[0].term);
     assert!(terminal.contains("''safe''"));
     assert!(!terminal.contains("No executable"));
     let preview = pos2(105., 74.);
@@ -678,18 +702,26 @@ fn desktop_pty_links() {
         let col = line.find(word).unwrap() + 1;
         top + vec2((col as f32 + 0.5) * cell.x, (row as f32 + 0.5) * cell.y)
     };
-    let ctrl_click = |h: &mut Harness, pos: Pos2| {
-        // Hover until the worker has resolved the path, then Ctrl+click.
+    // Hover until the lookup for that cell has answered, link or not, so a
+    // missing link means "no link" rather than "not looked up yet".
+    let hover = |h: &mut Harness, pos: Pos2| {
+        let col = ((pos.x - top.x) / cell.x) as usize;
         let start = Instant::now();
-        while h.tabs.tabs[0]
-            .links
-            .at(row, ((pos.x - top.x) / cell.x) as usize)
-            .is_none()
-            && start.elapsed() < Duration::from_secs(5)
-        {
+        loop {
             h.send(Event::PointerMoved(pos));
+            let links = &h.tabs.tabs[0].links;
+            if links.at(row, col).is_some() || links.answered() {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the link lookup did not answer"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
+    };
+    let ctrl_click = |h: &mut Harness, pos: Pos2| {
+        hover(h, pos);
         for pressed in [true, false] {
             h.send(Event::PointerButton {
                 pos,
@@ -702,16 +734,7 @@ fn desktop_pty_links() {
     };
     // Hovering underlines the resolved path at its row.
     let pos = at("renders");
-    let start = Instant::now();
-    while h.tabs.tabs[0]
-        .links
-        .at(row, ((pos.x - top.x) / cell.x) as usize)
-        .is_none()
-        && start.elapsed() < Duration::from_secs(5)
-    {
-        h.send(Event::PointerMoved(pos));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    hover(&mut h, pos);
     let underline = top.y + (row as f32 + 1.) * cell.y - 1.5;
     let frame = h.send(Event::PointerMoved(pos));
     assert!(frame.shapes.iter().any(|s| matches!(

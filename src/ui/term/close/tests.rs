@@ -213,7 +213,7 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
 #[test]
 #[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
 fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
-    use super::super::tests::{Harness, button, enter};
+    use super::super::tests::{Harness, button, copy_exe, enter};
     use std::time::Instant;
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new(dir.path());
@@ -222,7 +222,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     let worker = dir
         .path()
         .join(format!("sample-task{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(exe, &worker).unwrap();
+    copy_exe(std::path::Path::new(&exe), &worker);
     let command =
         pirogue::terminal::input::path_word(pirogue::terminal::Profile::Piro, &worker).unwrap();
     h.send(Event::Paste(format!("{command} shell")));

@@ -7,6 +7,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Copy an executable from another process. Written here, the copy's open
+/// descriptor could reach a child that another test thread is forking, and on
+/// Linux running the copy fails with "Text file busy" until that child execs.
+fn copy_exe(from: &std::path::Path, to: &std::path::Path) {
+    #[cfg(unix)]
+    assert!(
+        std::process::Command::new("cp")
+            .arg(from)
+            .arg(to)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(not(unix))]
+    std::fs::copy(from, to).unwrap();
+}
+
 #[test]
 #[ignore = "child process of native_agent_key_delivery only"]
 fn read_shortcut() {
@@ -46,9 +63,11 @@ fn read_shortcut() {
     };
     std::io::stdin().read_exact(&mut buf[..count]).unwrap();
     println!("RECEIVED {:02x} {:02x}", buf[0], buf[1]);
-    // The terminal reads what is waiting when a child exits, and on Windows the console host can
-    // still be holding this last line. Stay alive long enough for it to arrive.
-    std::thread::sleep(Duration::from_millis(500));
+    std::io::stdout().flush().unwrap();
+    // On Windows the console host can still hold this line when a child exits,
+    // and the line would be lost with it. Exit only once the test has read it
+    // and sent one more byte.
+    std::io::stdin().read_exact(&mut buf[..1]).unwrap();
 }
 
 fn wait(term: &mut Terminal, needle: &str) {
@@ -83,7 +102,7 @@ fn native_agent_key_delivery() {
         let path = dir
             .path()
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        copy_exe(&std::env::current_exe().unwrap(), &path);
         let (tx, _rx) = crossbeam_channel::bounded(1);
         let mut term = Terminal::start(
             &path,
@@ -114,11 +133,13 @@ fn native_agent_key_delivery() {
             "16 00"
         };
         wait(&mut term, &format!("RECEIVED {key}"));
-        // Release the executable before the temporary directory is dropped.
+        // The child exits once it reads this byte. Release the executable
+        // before the temporary directory is dropped.
+        term.type_bytes(b"q".to_vec());
         let start = Instant::now();
-        while !term.exited() && start.elapsed() < Duration::from_secs(5) {
+        while !term.exited() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(term.exited());
+        assert!(term.exited(), "the child did not exit");
     }
 }
