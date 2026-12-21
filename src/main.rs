@@ -468,6 +468,7 @@ fn start(worker: bool) -> io::Result<()> {
         viewport,
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
+        clipboard_shortcuts: ui::shortcuts::FROM_WINIT,
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: true,
             ..Default::default()
