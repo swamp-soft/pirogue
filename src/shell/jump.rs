@@ -2,7 +2,7 @@
 //! user counts how often and how recently each folder was entered. Stored
 //! paths are data: they are matched as text, checked again before use and
 //! never evaluated. Losing the file only loses the shortcuts.
-use crate::files::{invalid, read_limited, regular, unsafe_char};
+use crate::files::{invalid, read_limited, regular, replace, unsafe_char};
 use crate::state::{lock, private, root};
 use std::{
     collections::HashSet,
@@ -327,7 +327,7 @@ impl Places {
         let text = render_within(&mut entries, path, now);
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(text.as_bytes())?;
-        tmp.persist(self.file()).map_err(|e| e.error)?;
+        replace(tmp, &self.file())?;
         Ok(())
     }
 

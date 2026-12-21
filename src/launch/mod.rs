@@ -14,7 +14,7 @@ use interprocess::{
     },
 };
 use pirogue::{
-    files::{read_limited, regular},
+    files::{read_limited, regular, replace},
     state,
 };
 use std::{
@@ -140,7 +140,7 @@ fn bind(lease: Lease) -> io::Result<Host> {
         .create_sync()?;
     let mut temp = tempfile::NamedTempFile::new_in(lease.ticket.parent().unwrap())?;
     write!(temp, "{} {id}", std::process::id())?;
-    temp.persist(&lease.ticket).map_err(|e| e.error)?;
+    replace(temp, &lease.ticket)?;
     Ok(Host {
         _lease: lease,
         listener,
@@ -375,6 +375,27 @@ fn local_launch_authenticates_both_peers_and_waits_for_the_ui() {
             assert_eq!(sender.join().unwrap().is_ok(), allowed);
         });
     }
+    drop(host);
+    assert!(!ticket.exists());
+}
+
+#[test]
+fn a_new_owner_replaces_a_stale_ticket_that_another_launch_is_reading() {
+    let temp = tempfile::tempdir().unwrap();
+    let ticket = temp.path().join("test.endpoint");
+    // A hard exit left this ticket behind, and a second launch is reading it.
+    std::fs::write(&ticket, format!("1 piro-{:032x}", 0)).unwrap();
+    let reader = regular(&ticket).unwrap();
+    let host = bind(Lease {
+        _file: state::lock(&temp.path().join("test.lock"))
+            .unwrap()
+            .unwrap(),
+        ticket: ticket.clone(),
+    })
+    .unwrap();
+    drop(reader);
+    let (_client, pid) = connect(&ticket).unwrap();
+    assert_eq!(pid, std::process::id());
     drop(host);
     assert!(!ticket.exists());
 }

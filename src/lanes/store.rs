@@ -140,7 +140,7 @@ impl Store {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.0)?;
         tmp.write_all(bytes)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(self.path()).map_err(|e| e.error)?;
+        crate::files::replace(tmp, &self.path())?;
         #[cfg(unix)]
         std::fs::File::open(&self.0)?.sync_all()?;
         Ok(())
@@ -361,6 +361,18 @@ mod tests {
         assert_eq!(latest.status.label(), "Failed");
         assert!(latest.status.pulse.is_none());
         assert!(store.begin(&gap).is_err());
+    }
+
+    #[test]
+    fn an_edit_replaces_the_file_while_another_window_lists_it() {
+        let (_dir, store, old) = fixture();
+        // `list` in another window or process holds this handle while it reads.
+        let reader = regular(&store.path()).unwrap();
+        let mut next = old.clone();
+        next.color = Some([1, 2, 3]);
+        store.save(Some(&old), &next).unwrap();
+        drop(reader);
+        assert_eq!(store.list().unwrap()[0].lane, next);
     }
 
     #[test]
