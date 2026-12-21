@@ -1181,28 +1181,62 @@ mod tests {
             .expect("cmd starts");
         // conhost can miss the end of a console closed while its client is
         // still starting, and the session then waits five seconds for it.
-        // Output arrives once cmd has started and drawn its prompt.
+        // conhost writes before cmd runs, so wait for the prompt itself.
         let start = std::time::Instant::now();
-        while session.output.lock().bytes.is_empty() {
+        while !session.output.lock().bytes.contains(&b'>') {
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(30),
                 "cmd shows a prompt"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // SAFETY: the pseudo-handle of this process has every access right.
-        let h = session
-            .export(unsafe { GetCurrentProcess() })
-            .expect("a ConPTY session can be handed over, as tests/handoff.rs needs");
+        // Two sets of handles on the same objects, so a value can be replaced
+        // by another of its own kind without repeating one.
+        let mut owned = Vec::new();
+        let mut export = || {
+            // SAFETY: the pseudo-handle of this process has every access right.
+            let h = session
+                .export(unsafe { GetCurrentProcess() })
+                .expect("a ConPTY session can be handed over, as tests/handoff.rs needs");
+            for v in [h.conin, h.conout, h.signal, h.reference, h.conhost, h.child] {
+                // SAFETY: export duplicated each value into this process for
+                // this test alone, and nothing else owns it.
+                owned.push(unsafe { OwnedHandle::from_raw_handle(v as usize as RawHandle) });
+            }
+            h
+        };
+        let (h, other) = (export(), export());
         assert!(check(&h).is_ok());
-        // The console reference is a character device, unlike a pipe.
-        let mut swapped = h;
-        (swapped.reference, swapped.conin) = (h.conin, h.reference);
-        assert!(check(&swapped).is_err());
-        for v in [h.conin, h.conout, h.signal, h.reference, h.conhost, h.child] {
-            // SAFETY: export duplicated each value into this process for this
-            // test alone, and nothing else owns it.
-            drop(unsafe { OwnedHandle::from_raw_handle(v as usize as RawHandle) });
+        type Place = fn(&mut Handles) -> &mut u64;
+        let places: [(&str, Place, u64); 6] = [
+            ("conin", |h| &mut h.conin, other.conin),
+            ("conout", |h| &mut h.conout, other.conout),
+            ("signal", |h| &mut h.signal, other.signal),
+            ("reference", |h| &mut h.reference, other.reference),
+            ("conhost", |h| &mut h.conhost, other.conhost),
+            ("child", |h| &mut h.child, other.child),
+        ];
+        let pipe = |name| ["conin", "conout", "signal"].contains(&name);
+        for (name, place, _) in places {
+            for (kind, _, value) in places {
+                let mut changed = h;
+                *place(&mut changed) = value;
+                // A pipe passes for any other pipe: nothing tells them apart.
+                let same = kind == name || (pipe(kind) && pipe(name));
+                assert_eq!(check(&changed).is_ok(), same, "{kind} as {name}");
+            }
+            for value in [0, h.conin, h.reference, h.conhost] {
+                let mut changed = h;
+                let was = std::mem::replace(place(&mut changed), value);
+                assert_eq!(
+                    check(&changed).is_ok(),
+                    was == value,
+                    "{value:#x} as {name}"
+                );
+            }
         }
+        let mut changed = h;
+        changed.pid = std::process::id();
+        assert!(check(&changed).is_err(), "another process ID");
     }
 }

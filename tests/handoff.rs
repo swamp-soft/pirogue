@@ -17,7 +17,10 @@ use windows::Win32::{
     Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_OUTBOUND},
     System::{
-        Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_TYPE_BYTE},
+        Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        },
         Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     },
 };
@@ -101,12 +104,13 @@ fn gate() -> (
     let name = format!(r"\\.\pipe\pirogue-test-{:016x}", u64::from_ne_bytes(seed));
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: the name is NUL-terminated and outlives the call. The new
-    // handle is checked, then owned by the File below.
+    // handle is checked, then owned by the File below. Only programs on this
+    // computer can open the pipe.
     let pipe = unsafe {
         let handle = CreateNamedPipeW(
             windows::core::PCWSTR(wide.as_ptr()),
             PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             4096,
             4096,
@@ -239,13 +243,15 @@ fn an_abandoned_handoff_resumes_the_original() {
     let dir = tempfile::tempdir().unwrap();
     let mut term = shell(dir.path());
     let pid = term.child_pid().unwrap();
-    // A successor that dies before confirming.
-    let mut dead = Command::new("cmd.exe")
+    // A successor that dies before anything reaches it.
+    let system = std::env::var_os("SystemRoot").expect("Windows sets SystemRoot");
+    let mut dead = Command::new(Path::new(&system).join(r"System32\cmd.exe"))
         .args(["/d", "/c", "exit", "3"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
+    assert_eq!(dead.wait().unwrap().code(), Some(3));
     // A command that prints once the test releases it. Its opening the pipe
     // shows it runs, so the session can freeze with it waiting.
     let (name, opened) = gate();
@@ -256,9 +262,10 @@ fn an_abandoned_handoff_resumes_the_original() {
         .expect("the pipe reports its reader");
     let reader = Process::open(reader);
     let mut out = term.begin_handoff().unwrap();
-    // Exporting into a process that already exited fails. Resume either way.
-    let _ = out.pack(HANDLE(dead.as_raw_handle()));
-    let _ = dead.wait();
+    assert!(
+        out.pack(HANDLE(dead.as_raw_handle())).is_err(),
+        "a process that has ended takes no handles"
+    );
     // The command prints and exits while the session is frozen.
     pipe.write_all(b"go\r\n").unwrap();
     drop(pipe);
