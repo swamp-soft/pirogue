@@ -511,6 +511,8 @@ fn native(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
             vsync: true,
             ..Default::default()
         },
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(ui::turns::share)),
         ..Default::default()
     }
 }

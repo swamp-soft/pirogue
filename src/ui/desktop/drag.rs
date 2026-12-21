@@ -51,17 +51,21 @@ pub(super) struct Drag {
     tab: u64,
     target: Option<Target>,
 }
-impl Drag {
-    pub fn start(source: Id, tab: u64) -> Self {
-        Self {
+
+impl Windows {
+    /// Moving a window doesn't draw it again, so its last frame may have seen
+    /// it somewhere else. Draw every window now, and each one's bounds are
+    /// right by the time the tab gets there.
+    pub(super) fn start_drag(&mut self, ctx: &Context, source: Id, tab: u64) {
+        self.drag = Some(Drag {
             source,
             tab,
             target: None,
+        });
+        for w in &self.live {
+            ctx.request_repaint_of(w.id);
         }
     }
-}
-
-impl Windows {
     pub(super) fn drag_escape(&mut self, ctx: &Context) {
         if self.drag.is_some()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

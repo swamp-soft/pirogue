@@ -33,6 +33,8 @@ test documents to source control.
   Keep tab and window close confirmation for every live PTY. Use process
   names only to inform the user. Exercise `--qa-overlay close` together
   with `--qa-shot` and `--split vertical` for a two-session preview.
+- `src/ui/turns.rs` lets every Windows window draw in turn. Windows alone would
+  let a busy front window keep the ones behind it from drawing at all.
 - `src/ui/chrome.rs` handles window controls and native hit tests. Hogwatch
   builds independently with a matching copy under `app/src/ui/`.
 - `src/search.rs` scans with bounded threads and reusable buffers. `src/files.rs`

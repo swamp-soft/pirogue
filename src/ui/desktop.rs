@@ -538,7 +538,7 @@ impl Windows {
                 );
             }
             Some(Request::Drag(tab)) if self.live[index].available(0) => {
-                self.drag = Some(drag::Drag::start(id, tab));
+                self.start_drag(ctx, id, tab);
             }
             _ => {}
         }

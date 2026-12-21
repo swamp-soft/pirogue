@@ -16,6 +16,8 @@ pub(crate) mod saved;
 mod storage;
 pub mod style;
 mod term;
+#[cfg(windows)]
+pub(crate) mod turns;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod widgets;

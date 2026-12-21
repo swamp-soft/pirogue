@@ -2265,6 +2265,7 @@ dependencies = [
  "unicode-width",
  "windows",
  "windows-core",
+ "winit",
  "zip",
 ]
 
