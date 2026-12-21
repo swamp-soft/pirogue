@@ -110,6 +110,30 @@ impl<'a> Harness<'a> {
     }
 }
 
+/// The events of a shortcut pressed and let go within one frame. egui reports
+/// some presses as `event` instead of a key.
+fn tap(modifiers: Modifiers, key: Key, event: Option<Event>) -> Vec<Event> {
+    let press = |pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    vec![
+        Event::ModifiersChanged(modifiers),
+        event.unwrap_or_else(|| press(true)),
+        press(false),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]
+}
+
+/// Ctrl+C as this system reports it.
+fn interrupt() -> Vec<Event> {
+    let copy = (!cfg!(target_os = "macos")).then_some(Event::Copy);
+    tap(Modifiers::CTRL, Key::C, copy)
+}
+
 /// Copy an executable from another process. Written here, the copy's open
 /// descriptor could reach a child that another test thread is forking, and on
 /// Linux running the copy fails with "Text file busy" until that child execs.
@@ -139,6 +163,33 @@ fn unwrapped(term: &Terminal) -> String {
 fn raw_program<'a>(root: &'a Path, script: &str) -> Harness<'a> {
     let script = format!("stty raw -echo; {script}; sleep 30");
     Harness::program(root, Path::new("/bin/sh"), vec!["-c".into(), script])
+}
+
+/// A slow frame, or a program that types for the user, can deliver a whole
+/// shortcut at once. The program still gets the keys that were pressed.
+#[cfg(unix)]
+#[test]
+fn shortcuts_within_one_frame_reach_the_program_as_pressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "printf ready; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' '";
+    let mut h = raw_program(dir.path(), script);
+    // Copy and Cut stand for these keys everywhere but on a Mac.
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    h.wait("raw input", |t| t.display.text().contains("ready"));
+    let delete = Modifiers::CTRL | Modifiers::SHIFT;
+    let mut alt = tap(Modifiers::ALT, Key::B, None);
+    alt.insert(2, Event::Text("b".into()));
+    for events in [
+        tap(Modifiers::CTRL, Key::Insert, Some(Event::Copy)),
+        tap(Modifiers::CTRL, Key::C, Some(Event::Copy)),
+        tap(delete, Key::Delete, Some(Event::Cut)),
+        tap(Modifiers::CTRL, Key::X, Some(Event::Cut)),
+        alt,
+        vec![Event::Text("b".into())],
+    ] {
+        h.frame(events, vec![]);
+    }
+    h.wait("the keys", |t| t.display.text().contains("03181b6262"));
 }
 
 /// Text copied to the clipboard by every frame until the status bar reports a clipboard event.
@@ -512,6 +563,22 @@ fn desktop_pty_interactions() {
             .iter()
             .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s == "copy-target"))
     );
+
+    // With nothing selected they do nothing at all. Ctrl+C still interrupts,
+    // which drops the line being typed.
+    h.send(Event::Text("keep".into()));
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    h.frame(tap(shift, Key::C, None), vec![]);
+    let insert = cfg!(windows).then_some(Event::Copy);
+    h.frame(tap(Modifiers::CTRL, Key::Insert, insert), vec![]);
+    h.send(Event::Text("ing".into()));
+    h.wait("the line being typed", |t| {
+        t.display.text().trim_end().ends_with("> keeping")
+    });
+    h.frame(interrupt(), vec![]);
+    h.wait("a new prompt", |t| {
+        t.display.text().trim_end().ends_with('>')
+    });
 
     // Ctrl+click (Cmd+click on a Mac) on a web address asks the platform to open it,
     // without the closing period, and starts no selection.

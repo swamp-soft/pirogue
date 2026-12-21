@@ -58,13 +58,15 @@ pub(crate) fn open_enumerated(path: &Path) -> io::Result<(File, u64)> {
 
 /// Move a finished temporary file over `target` in one step. Readers see the
 /// old contents or the new ones, and a reader that already has the old file
-/// open keeps it. The caller writes and syncs the file first.
+/// open keeps it. The caller writes the file first, and syncs it too when the
+/// contents must survive a power loss.
 ///
 /// `NamedTempFile::persist` calls MoveFileExW on Windows, which refuses to
 /// replace a file that another handle has open, even one opened with
 /// FILE_SHARE_DELETE as the standard library and `regular` do. In that case
 /// `std::fs::rename` retries with POSIX semantics, which replace an open file
-/// on Windows 10 1607 or later where the volume supports them.
+/// on Windows 10 1607 or later where the volume supports them, as NTFS does.
+/// On other volumes, such as FAT, replacing an open file still fails.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn replace(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
     // Close our handle and clear FILE_ATTRIBUTE_TEMPORARY, as persist does.
@@ -286,12 +288,14 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_file_that_another_process_is_reading() {
+    fn replacing_a_file_that_a_reader_holds_open() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("state");
         fs::write(&target, "old").unwrap();
-        // Another window that polls the file holds it open, as `regular` does.
+        // Another window that polls the file opens it like this. Windows checks
+        // sharing by handle, so a second handle here is refused or allowed as
+        // that window's would be. This needs a temporary folder on NTFS or ReFS.
         let mut reader = regular(&target).unwrap();
         let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         tmp.write_all(b"new").unwrap();

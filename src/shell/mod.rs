@@ -656,7 +656,7 @@ mod tests {
             folder.canonicalize().unwrap()
         );
         assert!(!saved.exists(), "a private cd was remembered");
-        // The same cd without the leading space is remembered, in the file checked above.
+        // The same cd in a session that is not private is remembered, in the file checked above.
         session.private = false;
         session.execute(&line).unwrap();
         let text = std::fs::read_to_string(&saved).unwrap();
