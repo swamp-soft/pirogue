@@ -29,7 +29,7 @@ fn until(
     let start = Instant::now();
     while !done(files, intent) {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < pirogue::PATIENCE,
             "timed out waiting for {what}"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -98,7 +98,7 @@ fn a_failed_sort_never_opens_a_stale_row() {
     }));
     let start = Instant::now();
     while files.sorting.is_some() {
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < pirogue::PATIENCE);
         std::thread::sleep(Duration::from_millis(5));
         files.poll(&ctx);
     }

@@ -101,10 +101,7 @@ impl<'a> Harness<'a> {
             if ready(&self.tabs.tabs[0].term) {
                 return frame;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "Waiting for {label}"
-            );
+            assert!(start.elapsed() < pirogue::PATIENCE, "Waiting for {label}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -163,10 +160,7 @@ fn clipboard_outcome(h: &mut Harness<'_>, mut copied: Vec<String>) -> (Vec<Strin
         {
             return (copied, status);
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "no clipboard event"
-        );
+        assert!(start.elapsed() < pirogue::PATIENCE, "no clipboard event");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -269,7 +263,7 @@ fn a_clipboard_read_is_answered_only_as_the_user_decides() {
         let start = Instant::now();
         while !h.tabs.tabs[0].read_pending() {
             h.frame(vec![], vec![]);
-            assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+            assert!(start.elapsed() < pirogue::PATIENCE, "no read request");
             std::thread::sleep(Duration::from_millis(20));
         }
         // Nothing is sent before the user answers.
@@ -371,10 +365,7 @@ fn osc52_disabled_blocks_clipboard_writes_and_reads() {
                     _ => None,
                 }),
         );
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "waiting for done"
-        );
+        assert!(start.elapsed() < pirogue::PATIENCE, "waiting for done");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(copied.is_empty(), "{copied:?}");
@@ -392,7 +383,7 @@ fn expired_clipboard_read_answers_empty() {
     let start = Instant::now();
     while !h.tabs.tabs[0].read_pending() {
         h.frame(vec![], vec![]);
-        assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+        assert!(start.elapsed() < pirogue::PATIENCE, "no read request");
         std::thread::sleep(Duration::from_millis(20));
     }
     h.tabs.tabs[0].expire_read();
@@ -714,7 +705,7 @@ fn desktop_pty_links() {
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < pirogue::PATIENCE,
                 "the link lookup did not answer"
             );
             std::thread::sleep(Duration::from_millis(20));
