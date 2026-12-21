@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, a program left over from an earlier process with the same ID is no longer taken for a tab's program. It could keep an image paste from reaching an agent, name the wrong program when you close a tab, or resolve file links in the wrong folder.
+
 ## 0.3.1 · Tab and Enter
 
 - **Tab in a terminal stays in the terminal.** Pressing Tab, for example to complete a name, also moved the window's focus to the **Terminal** button. Every Enter and Space after that pressed the button and never reached the program.

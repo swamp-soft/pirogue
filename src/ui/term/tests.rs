@@ -653,13 +653,20 @@ fn desktop_pty_links() {
     h.wait("prompt", |t| t.display.text().contains(" >"));
     h.send(Event::Paste(command.into()));
     h.send(enter());
-    let out = h.wait("echo", |t| {
-        t.display
-            .text()
-            .lines()
-            .any(|s| s.trim().starts_with("Update(") && s.contains("hull.md:7)"))
+    // A frame reports the terminal's area only while the cursor is shown, and
+    // the shell hides it while it repaints. `wait` checks the display that
+    // its frame drew, so both hold in the frame it returns.
+    let out = h.wait("echo and a shown cursor", |t| {
+        t.display.cursor.is_some()
+            && t.display
+                .text()
+                .lines()
+                .any(|s| s.trim().starts_with("Update(") && s.contains("hull.md:7)"))
     });
-    let ime = out.platform_output.ime.unwrap();
+    let ime = out
+        .platform_output
+        .ime
+        .expect("a focused terminal reports its area");
     let (top, cell) = (ime.rect.min, ime.cursor_rect.size());
     let text = h.tabs.tabs[0].term.display.text();
     let (row, line) = text
