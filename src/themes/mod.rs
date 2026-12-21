@@ -125,6 +125,14 @@ pub fn catalog() -> &'static ThemeRegistry {
     &THEMES
 }
 
+/// The built-in themes without the shared folder, where a file can replace any of them. The
+/// desktop's tests read this one, so a developer's own themes can't change what they check.
+pub fn builtin_catalog() -> &'static ThemeRegistry {
+    static THEMES: LazyLock<ThemeRegistry> =
+        LazyLock::new(|| ThemeRegistry::from_sources(builtins(), &[]));
+    &THEMES
+}
+
 pub fn command(args: &[OsString]) -> io::Result<String> {
     match args {
         [op] if op == "--list-themes" => {

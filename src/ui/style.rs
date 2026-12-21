@@ -9,7 +9,12 @@ use pirogue::terminal::Palette;
 
 mod orbit;
 
-use pirogue::themes::{Rgb, catalog};
+use pirogue::themes::Rgb;
+#[cfg(not(test))]
+use pirogue::themes::catalog;
+// Tests see the built-in themes only, whatever a developer keeps in the shared themes folder.
+#[cfg(test)]
+use pirogue::themes::builtin_catalog as catalog;
 
 /// Cheap handle into the immutable per-process palette registry.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
