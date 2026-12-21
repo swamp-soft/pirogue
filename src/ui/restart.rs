@@ -41,12 +41,10 @@ use std::{
     time::Duration,
 };
 use windows::Win32::{
-    Foundation::{HANDLE, WAIT_TIMEOUT},
+    Foundation::{HANDLE, WAIT_OBJECT_0},
     System::{
         Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-        Threading::{
-            INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, TerminateProcess, WaitForSingleObject,
-        },
+        Threading::{OpenProcess, PROCESS_SYNCHRONIZE, TerminateProcess, WaitForSingleObject},
     },
 };
 
@@ -729,25 +727,12 @@ impl Source {
         self.1
     }
 
-    fn running(&self) -> bool {
+    /// Whether the source may still be running. While it runs it can resume
+    /// the sessions, and if it does it ends this process first, so a wait
+    /// that fails must not count as an exit.
+    pub(crate) fn running(&self) -> bool {
         // SAFETY: the handle is owned and open. A zero timeout only polls.
-        unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), 0) == WAIT_TIMEOUT }
-    }
-
-    /// Report once the source has exited. There is no time limit: while it
-    /// runs it may still resume the sessions, and if it does it ends this
-    /// process first.
-    pub(crate) fn exited(self) -> mpsc::Receiver<()> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let _ = std::thread::Builder::new()
-            .name("pirogue-restart-wait".into())
-            .spawn(move || {
-                // SAFETY: the handle stays open for the wait because `self`
-                // lives in this closure.
-                unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), INFINITE) };
-                let _ = tx.send(());
-            });
-        rx
+        unsafe { WaitForSingleObject(HANDLE(self.0.as_raw_handle()), 0) != WAIT_OBJECT_0 }
     }
 
     fn value(&self) -> u64 {
@@ -819,7 +804,8 @@ fn distinct(manifest: &Manifest, source: u64) -> io::Result<()> {
 /// Tell the source to resume, then leave without running any destructor:
 /// dropping an adopted terminal here would end the session it shares.
 pub(crate) fn refuse(why: &str) -> ! {
-    let _ = send(&mut io::stdout().lock(), &Reply::Failed(why.into()));
+    // The source shows this much, and refuses a reply that is far longer.
+    let _ = send(&mut io::stdout().lock(), &Reply::Failed(shown(why)));
     std::process::exit(1)
 }
 

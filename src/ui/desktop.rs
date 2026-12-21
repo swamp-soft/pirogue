@@ -510,7 +510,7 @@ impl Windows {
                 self.request_restart(ctx, target, index);
             }
             if id == ROOT {
-                self.confirm_arrival(ctx);
+                self.laid_out(ctx);
             }
             // The image paste hook reads keys before egui, so it must not
             // reach a tab while tabs are in flight.

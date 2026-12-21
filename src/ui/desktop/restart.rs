@@ -17,22 +17,21 @@ use std::{
     fs::File,
     io,
     os::windows::io::{FromRawHandle, RawHandle},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
 /// The new Pirogue until it owns everything it was handed: it confirms once
-/// its first frame is up, then waits for the old Pirogue to exit before it
-/// starts any session, owns any screenshot or takes back lane runs and the
+/// its first frame is painted, then waits for the old Pirogue to exit before
+/// it starts any session, owns any screenshot or takes back lane runs and the
 /// launch socket. Until the old Pirogue exits it could still resume every
 /// session, after a timeout of its own, so nothing here may touch them.
 pub(super) struct Arrival {
-    /// Held until the first frame is up, then used to confirm.
+    /// The old Pirogue until it has exited. The sessions run here after that.
     source: Option<Source>,
-    /// Reports the old Pirogue's exit.
-    gone: Option<mpsc::Receiver<()>>,
-    /// The sessions run here.
-    active: bool,
+    /// The number of the root window's first frame, once it was laid out.
+    first: Option<u64>,
+    /// When this Pirogue confirmed.
+    confirmed: Option<Instant>,
     /// Lane runs to take back once the old Pirogue has exited.
     runs: Option<Vec<(String, String)>>,
     lanes: Option<Job<Resumed>>,
@@ -41,9 +40,10 @@ pub(super) struct Arrival {
     takeover: Option<crate::launch::Takeover>,
     /// When to stop waiting for the launch lock: another instance took it.
     deadline: Option<Instant>,
-    /// When this Pirogue confirmed, and the old Pirogue's process ID.
-    confirmed: Option<(Instant, u32)>,
 }
+
+/// How often to look for the old Pirogue's exit, or for the launch lock.
+const POLL: Duration = Duration::from_millis(50);
 
 /// How long the old Pirogue may take to close before the new one says it is
 /// waiting, and before it says how to recover.
@@ -109,6 +109,14 @@ pub(super) fn overlay(ctx: &Context, theme: Theme, message: &str) {
     ctx.request_repaint_after(Duration::from_millis(30));
 }
 
+/// Ask every window for a frame. The root is always among them: it runs
+/// `App::logic`, which polls even when nothing is painted.
+fn repaint(ctx: &Context, live: &[Window], after: Duration) {
+    for id in live.iter().map(|w| w.id).chain([egui::ViewportId::ROOT]) {
+        ctx.request_repaint_after_for(after, id);
+    }
+}
+
 impl Windows {
     pub(super) fn restarting(&self) -> bool {
         self.restart.is_some()
@@ -119,9 +127,9 @@ impl Windows {
     /// resume every session. Once it has ended, every session is held here,
     /// so ending a stuck one in Task Manager loses nothing.
     pub(super) fn arrival_message(&self) -> Option<String> {
-        let arrival = self.arrival.as_ref().filter(|a| !a.active)?;
-        let (since, pid) = arrival.confirmed?;
-        let waited = since.elapsed();
+        let arrival = self.arrival.as_ref()?;
+        let pid = arrival.source.as_ref()?.pid();
+        let waited = arrival.confirmed?.elapsed();
         if waited < QUIET {
             None
         } else if waited < STUCK {
@@ -136,7 +144,7 @@ impl Windows {
     /// Whether input must be held: tabs are leaving, or arrived tabs have
     /// not started yet.
     pub(super) fn holding(&self) -> bool {
-        self.restart.is_some() || self.arrival.as_ref().is_some_and(|a| !a.active)
+        self.restart.is_some() || self.arrival.as_ref().is_some_and(|a| a.source.is_some())
     }
 
     fn refuse_restart(&mut self, index: usize, why: &str) {
@@ -172,9 +180,7 @@ impl Windows {
         }
         self.restart = Some(Restart::begin(target, index));
         // Nothing else may ask for a frame, and every frame polls.
-        for w in &self.live {
-            ctx.request_repaint_of(w.id);
-        }
+        repaint(ctx, &self.live, Duration::ZERO);
     }
 
     pub(super) fn poll_restart(&mut self, ctx: &Context) {
@@ -182,13 +188,7 @@ impl Windows {
             return;
         };
         match restart.poll() {
-            Step::Wait => {
-                for w in &self.live {
-                    ctx.request_repaint_after_for(Duration::from_millis(30), w.id);
-                }
-                // The root runs `App::logic`, which polls even unpainted.
-                ctx.request_repaint_after_for(Duration::from_millis(30), egui::ViewportId::ROOT);
-            }
+            Step::Wait => repaint(ctx, &self.live, Duration::from_millis(30)),
             Step::Depart => self.depart(),
             Step::Exit => {
                 // Programs that ended close their lane runs here. Every moved
@@ -208,9 +208,7 @@ impl Windows {
                     }
                 }
                 self.refuse_restart(origin, &why);
-                for w in &self.live {
-                    ctx.request_repaint_of(w.id);
-                }
+                repaint(ctx, &self.live, Duration::ZERO);
             }
         }
     }
@@ -261,42 +259,46 @@ impl Windows {
         }
     }
 
-    /// The new Pirogue confirms once its first frame is painted, so a build
-    /// that cannot paint is refused while the old Pirogue can still resume.
-    pub(super) fn confirm_arrival(&mut self, ctx: &Context) {
+    /// Note the root window's first frame. eframe paints it after this
+    /// returns, so `settle` confirms from the frame after it.
+    pub(super) fn laid_out(&mut self, ctx: &Context) {
         if let Some(arrival) = self.arrival.as_mut()
-            && let Some(source) = arrival.source.take()
+            && arrival.first.is_none()
         {
-            restart::confirm(&source);
-            arrival.confirmed = Some((Instant::now(), source.pid()));
-            arrival.gone = Some(source.exited());
-            ctx.request_repaint_after(Duration::from_millis(50));
+            arrival.first = Some(ctx.cumulative_frame_nr());
+            ctx.request_repaint();
         }
     }
 
-    /// After confirming, wait for the old Pirogue to exit, then take
-    /// everything over. This runs from `App::logic`, which eframe calls even
-    /// when a late redraw skips the ui pass. Nothing here blocks.
+    /// Confirm once the first frame is painted, so a build that cannot paint
+    /// is refused while the old Pirogue can still resume. Then wait for the
+    /// old Pirogue to exit and take everything over. This runs from
+    /// `App::logic`, which eframe calls even when a late redraw skips the ui
+    /// pass. Nothing here blocks.
     pub(super) fn settle(&mut self, ctx: &Context) {
         let Some(arrival) = self.arrival.as_mut() else {
             return;
         };
-        if arrival.source.is_some() {
-            return;
-        }
-        if let Some(gone) = &arrival.gone {
-            if gone.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                ctx.request_repaint_after(Duration::from_millis(50));
+        let mut finished = None;
+        if let Some(source) = &arrival.source {
+            if arrival.confirmed.is_none() {
+                // A frame can take several passes, and each one runs this.
+                if arrival.first.is_none_or(|f| ctx.cumulative_frame_nr() <= f) {
+                    return;
+                }
+                restart::confirm(source);
+                arrival.confirmed = Some(Instant::now());
+            }
+            if source.running() {
+                // Every window says what it is waiting for.
+                repaint(ctx, &self.live, POLL);
                 return;
             }
-            arrival.gone = None;
-        }
-        let mut finished = None;
-        if !arrival.active {
             // The old Pirogue has exited, so no other process can resume
             // these sessions. Only now may this one read their output,
             // answer their programs and own their files.
-            arrival.active = true;
+            arrival.source = None;
+            repaint(ctx, &self.live, Duration::ZERO);
             pirogue::terminal::pty::provisional(false);
             let _ = std::panic::take_hook();
             for w in &mut self.live {
@@ -335,7 +337,7 @@ impl Windows {
         if arrival.lanes.is_none() && arrival.takeover.is_none() {
             self.arrival = None;
         } else {
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(POLL);
         }
         match finished {
             Some(Ok(resumed)) => {
@@ -421,15 +423,14 @@ impl Desktop {
             }
             state.arrival = Some(Arrival {
                 source: Some(source),
-                gone: None,
-                active: false,
+                first: None,
+                confirmed: None,
                 runs: Some(runs),
                 lanes: None,
                 // Queued before confirming, so the request waits in the
                 // kernel before the old Pirogue can exit and release its lock.
                 takeover: launch.and_then(crate::launch::Takeover::queue),
                 deadline: None,
-                confirmed: None,
             });
         }
         desktop
