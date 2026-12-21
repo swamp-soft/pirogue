@@ -26,7 +26,8 @@ pub(super) fn web(url: &str) -> Option<String> {
 }
 
 // Test builds count the characters each scan visits, so a test can hold the
-// work to a multiple of the screen instead of timing it.
+// work to a multiple of the screen instead of timing it. Every loop over the
+// text has to call `visit`, or the test cannot see its cost.
 #[cfg(test)]
 thread_local!(static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 

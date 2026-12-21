@@ -252,6 +252,8 @@ mod tests {
         format!("{MARK}{path}\n{MARK}").into_bytes()
     }
 
+    /// An executable shell script. It finds its own path in `$0`, so a body writes what the test
+    /// reads back to a file beside it, such as `$0.job`, and never has to quote a path.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -267,6 +269,14 @@ mod tests {
         assert!(written.success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// The file that `shell`, a [`script`], names `$0.{extension}`.
+    fn beside(shell: &Path, extension: &str) -> PathBuf {
+        let mut name = shell.as_os_str().to_owned();
+        name.push(".");
+        name.push(extension);
+        name.into()
     }
 
     /// The process ID that a script wrote to `file` with `echo $! > file`, once the whole line
@@ -424,20 +434,19 @@ mod tests {
     #[test]
     fn read_login_path_runs_an_interactive_login_shell_with_the_import_off() {
         let tmp = tempfile::tempdir().unwrap();
-        let seen = tmp.path().join("seen");
         let shell = script(
             tmp.path(),
             "shell",
             &format!(
-                "printf '%s %s %s %s' \"$1\" \"$2\" \"$3\" \"${OPT_OUT}\" > '{}'\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\"",
-                seen.display()
+                "printf '%s %s %s %s' \"$1\" \"$2\" \"$3\" \"${OPT_OUT}\" > \"$0.seen\"\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\""
             ),
         );
         assert_eq!(
             read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/x/bin:/usr/bin")
         );
-        assert_eq!(std::fs::read_to_string(seen).unwrap(), "-l -i -c 0");
+        let seen = std::fs::read_to_string(beside(&shell, "seen")).unwrap();
+        assert_eq!(seen, "-l -i -c 0");
     }
 
     #[test]
@@ -487,20 +496,16 @@ mod tests {
     #[test]
     fn read_login_path_stops_the_jobs_of_a_shell_it_gives_up_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let job = tmp.path().join("job");
         let shell = script(
             tmp.path(),
             "slow",
-            &format!(
-                "sleep 300 &\necho $! > '{}'\nsleep 300\n/bin/sh -c \"$4\"",
-                job.display()
-            ),
+            "sleep 300 &\necho $! > \"$0.job\"\nsleep 300\n/bin/sh -c \"$4\"",
         );
         // The time runs out once the shell has started its job, however long it takes to get
         // there, so there is always a job to stop.
         let mut pid = None;
         let result = read_login_path_until(&shell, |_| {
-            pid = job_id(&job);
+            pid = job_id(&beside(&shell, "job"));
             None
         });
         assert_eq!(result, None);
@@ -511,8 +516,9 @@ mod tests {
     #[test]
     fn read_login_path_ignores_a_failing_shell() {
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(tmp.path(), "broken", "exit 1");
+        let shell = script(tmp.path(), "broken", ": > \"$0.ran\"\nexit 1");
         assert_eq!(read_login_path(&shell, PATIENCE), None);
+        assert!(beside(&shell, "ran").exists(), "the shell never ran");
     }
 
     #[test]
@@ -520,21 +526,17 @@ mod tests {
         // A startup file can leave a background job holding the output open. This one holds it
         // past the timeout, so only a probe that stops at the markers can return the PATH.
         let tmp = tempfile::tempdir().unwrap();
-        let job = tmp.path().join("job");
         let shell = script(
             tmp.path(),
             "holder",
-            &format!(
-                "sleep 300 &\necho $! > '{}'\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
-                job.display()
-            ),
+            "sleep 300 &\necho $! > \"$0.job\"\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
         );
         assert_eq!(
             read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/y/bin")
         );
         // The shell wrote the job's ID before the markers.
-        let pid = job_id(&job).unwrap();
+        let pid = job_id(&beside(&shell, "job")).unwrap();
         assert!(stops(pid), "job {pid} is still running");
     }
 
@@ -543,10 +545,16 @@ mod tests {
         // The job holds the output open past the timeout. A probe that read on would return
         // only when the time ran out.
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(tmp.path(), "empty", "sleep 300 &\nPATH=. /bin/sh -c \"$4\"");
+        let shell = script(
+            tmp.path(),
+            "empty",
+            "sleep 300 &\necho $! > \"$0.job\"\nPATH=. /bin/sh -c \"$4\"",
+        );
         let started = Instant::now();
         assert_eq!(read_login_path(&shell, PATIENCE), None);
         assert!(started.elapsed() < PATIENCE);
+        // A shell that never ran would give None at once too, without a job.
+        assert!(beside(&shell, "job").exists(), "the shell never ran");
     }
 
     #[test]
@@ -555,9 +563,10 @@ mod tests {
         let shell = script(
             tmp.path(),
             "chatty",
-            "head -c 300000 /dev/zero | tr '\\0' 'a'\nPATH=/opt/z/bin /bin/sh -c \"$4\"",
+            ": > \"$0.ran\"\nhead -c 300000 /dev/zero | tr '\\0' 'a'\nPATH=/opt/z/bin /bin/sh -c \"$4\"",
         );
         assert_eq!(read_login_path(&shell, PATIENCE), None);
+        assert!(beside(&shell, "ran").exists(), "the shell never ran");
     }
 
     #[test]

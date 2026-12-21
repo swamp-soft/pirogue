@@ -34,9 +34,9 @@ pub(super) struct Links {
     pub(super) web: Option<super::weblinks::Link>,
     /// The web link under the last right-click, for the context menu.
     pub(super) menu: Option<String>,
-    /// Browser handoffs in flight. Starting a browser can block, and on Linux
-    /// `xdg-open` can last as long as the browser it started, so they run side
-    /// by side, a few at most, and every result is read.
+    /// Browser handoffs in flight. Starting a browser can block for a few
+    /// seconds, so they run side by side, a few at most, and every result is
+    /// read.
     #[cfg(not(target_arch = "wasm32"))]
     browsing: Vec<Job<()>>,
 }
@@ -141,6 +141,7 @@ impl Tab {
                 self.error = Some("Wait for the links already opening.".into());
                 return;
             }
+            self.error = None;
             self.links.browsing.push(Job::start("open link", move |_| {
                 pirogue::apps::handoff::open_url(&url)
             }));

@@ -1,15 +1,14 @@
 use super::Tab;
 use alacritty_terminal::{grid::Scroll, index::Side, selection::SelectionType, term::TermMode};
 use eframe::egui::{
-    self, Event, ImeEvent, Key, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
+    self, Event, ImeEvent, Key, Modifiers, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
 };
 use pirogue::terminal::{clipboard::Mode, input};
 use std::time::Duration;
 
-/// Whether Insert is down. On Windows egui reports Ctrl+Insert as the same
-/// copy as Ctrl+C, without the key, so the window thread's own key state
-/// tells them apart. It is read while the copy is handled, right after the
-/// key went down; a missed Insert only keeps the Ctrl+C behavior.
+/// Whether Insert is still down once the frame's events have been read. The
+/// state follows the messages this window thread has taken from its queue, so
+/// a key whose release is already among the events counts as up.
 #[cfg(all(windows, not(test)))]
 fn insert_held() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_INSERT};
@@ -23,6 +22,61 @@ fn insert_held() -> bool {
 #[cfg(any(not(windows), test))]
 fn insert_held() -> bool {
     false
+}
+
+/// Whether the `Event::Copy` before `later` came from Ctrl+C, the one copy key
+/// that also interrupts. On Windows egui reports Ctrl+Insert as the same copy
+/// and drops both presses, but still reports the releases, so the first copy
+/// key let go names the one pressed. When both arrive in one frame, neither
+/// `held` nor `insert` shows them any more.
+///
+/// Without a release the key is still down. `insert` then tells the two apart
+/// and Ctrl is down as well, unless it changed since the copy.
+fn interrupts(later: &[Event], held: Modifiers, insert: bool) -> bool {
+    let released = later.iter().find_map(|e| match e {
+        Event::Key {
+            key: key @ (Key::C | Key::Insert | Key::Copy),
+            pressed: false,
+            ..
+        } => Some(*key),
+        _ => None,
+    });
+    let changed = || {
+        later
+            .iter()
+            .any(|e| matches!(e, Event::ModifiersChanged(_)))
+    };
+    match released {
+        Some(key) => key == Key::C,
+        None => !insert && (held.ctrl || changed()),
+    }
+}
+
+/// Whether the `Event::Cut` before `later` came from Ctrl+X. egui also cuts on
+/// Shift+Delete on Windows, and with Ctrl held as well.
+fn cuts(later: &[Event], held: Modifiers) -> bool {
+    let released = later.iter().find_map(|e| match e {
+        Event::Key {
+            key: key @ (Key::X | Key::Delete | Key::Cut),
+            pressed: false,
+            ..
+        } => Some(*key),
+        _ => None,
+    });
+    released.map_or(held.ctrl && !held.shift, |key| key == Key::X)
+}
+
+/// The modifiers held when the event after `before` arrived. egui's own state
+/// is the one at the end of the frame, after a quick key was let go.
+fn held_after(before: &[Event], end: Modifiers) -> Modifiers {
+    before
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::ModifiersChanged(modifiers) | Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or(end)
 }
 
 #[derive(Default)]
@@ -100,7 +154,11 @@ impl Tab {
             }
         }
     }
-    fn keys(&mut self, ui: &Ui, event: &Event) {
+    /// Handle the event at `at` among the frame's `events`. Its neighbors tell
+    /// which keys were down when it arrived.
+    fn keys(&mut self, ui: &Ui, events: &[Event], at: usize) {
+        let event = &events[at];
+        let later = &events[at + 1..];
         // A browser reports these keys and then the clipboard event they cause. Act on the event.
         #[cfg(target_arch = "wasm32")]
         if let Event::Key {
@@ -189,6 +247,7 @@ impl Tab {
                 }
             }
             Event::Text(s) => {
+                let m = held_after(&events[..at], m);
                 let mut text = Vec::with_capacity(s.len() + 1);
                 if m.alt && !m.ctrl {
                     text.push(27);
@@ -203,14 +262,14 @@ impl Tab {
             // Empty text means the composition was dismissed.
             Event::Ime(ImeEvent::Preedit { text, .. }) => self.ime.clone_from(text),
             Event::Copy => {
-                // Only Ctrl+C may interrupt. Ctrl+Insert only copies.
-                let interrupt = m.ctrl && !m.shift && !insert_held();
+                // Command+C only copies on a Mac, where Ctrl+C arrives as a key.
+                let interrupt = !ui.ctx().os().is_mac() && interrupts(later, m, insert_held());
                 if !self.copy(ui.ctx(), !interrupt || self.pointer.painted) && interrupt {
                     self.term.type_bytes(vec![3]);
                 }
             }
             Event::Cut => {
-                if m.ctrl {
+                if !ui.ctx().os().is_mac() && cuts(later, m) {
                     self.term.type_bytes(vec![24]);
                 }
             }
@@ -260,7 +319,7 @@ impl Tab {
             .and_then(|pt| super::links::cell_at(s.rect, s.cell, rows, cols, pt));
         self.hover_link(ui.ctx(), over);
         let events = ui.input(|i| i.events.clone());
-        for e in &events {
+        for (at, e) in events.iter().enumerate() {
             if self.review.is_some() {
                 break;
             }
@@ -407,7 +466,7 @@ impl Tab {
                         self.term.scroll(Scroll::Delta(step));
                     }
                 }
-                _ if s.focused => self.keys(ui, e),
+                _ if s.focused => self.keys(ui, &events, at),
                 _ => (),
             }
         }
@@ -504,5 +563,69 @@ impl Tab {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn up(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }
+    }
+
+    const LET_GO: Event = Event::ModifiersChanged(Modifiers::NONE);
+
+    #[test]
+    fn the_first_copy_key_let_go_names_the_one_that_copied() {
+        // Both taps ended before the frame, so nothing is held any more.
+        assert!(interrupts(&[up(Key::C), LET_GO], Modifiers::NONE, false));
+        assert!(!interrupts(
+            &[up(Key::Insert), LET_GO],
+            Modifiers::NONE,
+            false
+        ));
+        // A second tap in the same frame doesn't decide the first.
+        let both = [up(Key::Insert), Event::Copy, up(Key::C)];
+        assert!(!interrupts(&both, Modifiers::CTRL, false));
+        assert!(interrupts(&both[2..], Modifiers::CTRL, false));
+        // Insert pressed again since then is not the key that copied.
+        assert!(interrupts(&[up(Key::C)], Modifiers::CTRL, true));
+        // Other keys say nothing about the copy.
+        assert!(!interrupts(&[up(Key::A)], Modifiers::CTRL, true));
+        // The key is still down, with Ctrl or after it.
+        assert!(interrupts(&[], Modifiers::CTRL, false));
+        assert!(!interrupts(&[], Modifiers::CTRL, true));
+        assert!(interrupts(&[LET_GO], Modifiers::NONE, false));
+        // A keyboard's Copy key needs no Ctrl and never interrupts.
+        assert!(!interrupts(&[], Modifiers::NONE, false));
+        assert!(!interrupts(&[up(Key::Copy)], Modifiers::NONE, false));
+    }
+
+    #[test]
+    fn only_the_x_key_sends_a_cut_to_the_program() {
+        assert!(cuts(&[up(Key::X), LET_GO], Modifiers::NONE));
+        assert!(cuts(&[], Modifiers::CTRL));
+        // Shift+Delete cuts too, with or without Ctrl.
+        assert!(!cuts(&[up(Key::Delete), LET_GO], Modifiers::NONE));
+        assert!(!cuts(&[], Modifiers::SHIFT));
+        assert!(!cuts(&[], Modifiers::CTRL | Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn text_uses_the_modifiers_of_its_own_key_press() {
+        let alt = Event::ModifiersChanged(Modifiers::ALT);
+        assert_eq!(
+            held_after(std::slice::from_ref(&alt), Modifiers::NONE),
+            Modifiers::ALT
+        );
+        assert_eq!(held_after(&[alt, LET_GO], Modifiers::ALT), Modifiers::NONE);
+        assert_eq!(held_after(&[Event::Copy], Modifiers::ALT), Modifiers::ALT);
     }
 }
