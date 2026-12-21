@@ -127,16 +127,14 @@ mod tests {
         });
         job.control.cancel();
         let mut slot = Some(job);
-        // The deadline only ends a run whose worker never reports. A loaded
-        // machine delays the report without ever coming near it.
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let start = Instant::now();
         let reported = loop {
             if let Some(result) = Job::poll(&mut slot) {
                 break result;
             }
             assert!(
-                Instant::now() < deadline,
-                "the cancelled worker did not report within 60 s"
+                start.elapsed() < crate::PATIENCE,
+                "the cancelled worker did not report"
             );
             std::thread::sleep(Duration::from_millis(1));
         };

@@ -169,7 +169,7 @@ impl Window {
         let start = Instant::now();
         while !self.screen().contains(text) {
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < pirogue::PATIENCE,
                 "The program never showed {text}. Its terminal has:\n{}",
                 self.screen().trim_end()
             );
