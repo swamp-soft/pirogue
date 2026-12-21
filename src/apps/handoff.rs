@@ -62,12 +62,14 @@ pub fn run(action: Handoff, path: &Path) -> io::Result<()> {
 }
 
 /// Types that run code when opened, on any platform: programs, scripts for
-/// common interpreters, installers, shortcuts, add-ins, launch and remote
-/// session files, and documents made to carry macros. Windows also asks
+/// common interpreters, installers, shortcuts, add-ins, data connections,
+/// launch and remote session files, and documents made to carry macros.
+/// Lowercase, as [`suffix`] returns a type. Windows also asks
 /// `AssocIsDangerous`, which misses interpreter types such as `.pyw` that an
 /// installed runtime registers to run on open. This is a best effort: an
 /// ordinary document still opens in its app, whose own protections apply.
 const RUNS: &[&str] = &[
+    "accda",
     "accde",
     "action",
     "ahk",
@@ -89,12 +91,17 @@ const RUNS: &[&str] = &[
     "command",
     "cpl",
     "csh",
+    "deb",
     "desktop",
+    "deskthemepack",
     "diagcab",
     "docm",
     "dotm",
+    "dqy",
     "exe",
     "fileloc",
+    "flatpak",
+    "flatpakref",
     "hta",
     "inetloc",
     "inf",
@@ -114,6 +121,8 @@ const RUNS: &[&str] = &[
     "msix",
     "msixbundle",
     "msp",
+    "odc",
+    "oqy",
     "php",
     "pif",
     "pkg",
@@ -137,15 +146,19 @@ const RUNS: &[&str] = &[
     "rbw",
     "rdp",
     "reg",
+    "rpm",
+    "rqy",
     "run",
     "scf",
     "scpt",
     "scptd",
     "scr",
     "search-ms",
+    "searchconnector-ms",
     "sh",
     "sldm",
     "slk",
+    "snap",
     "tcl",
     "terminal",
     "themepack",
@@ -186,32 +199,55 @@ fn listed(path: &Path) -> bool {
     suffix(path).is_some_and(|ext| RUNS.contains(&ext.as_str()))
 }
 
-/// Windows shell APIs expect a plain drive or UNC path, which Win32 rewrites
-/// before use. Any folder or file name it would change could address another
-/// object than the one inspected: a trailing dot or space is dropped, a colon
-/// names an alternate data stream, and names such as `NUL` or `COM1.txt` open
-/// a device.
+/// The path in the form that other programs on the platform take.
 fn native(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
-    {
-        let raw = path.to_string_lossy();
-        let plain = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{unc}")
-        } else {
-            raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
-        };
-        let unchanged = |c: std::path::Component<'_>| match c {
-            std::path::Component::Prefix(_) | std::path::Component::RootDir => true,
-            std::path::Component::Normal(name) => name.to_str().is_some_and(win32_name),
-            _ => false,
-        };
-        if path.to_str().is_none() || !Path::new(&plain).components().all(unchanged) {
-            return Err(invalid("Windows cannot hand this name to another app"));
-        }
-        Ok(PathBuf::from(plain))
-    }
+    return path
+        .to_str()
+        .and_then(win32_path)
+        .ok_or_else(|| invalid("Windows cannot hand this name to another app"));
     #[cfg(not(windows))]
     Ok(path.to_path_buf())
+}
+
+/// Windows shell APIs expect a plain drive or UNC path, which Win32 rewrites
+/// before use. Return the path in that form, or nothing when the result could
+/// address another object than the one inspected. A trailing dot or space is
+/// dropped, a colon names an alternate data stream, names such as `NUL` or
+/// `COM1.txt` open a device, and a volume or device path such as
+/// `\\?\Volume{…}\a.txt` would become a relative one.
+#[cfg(windows)]
+fn win32_path(raw: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let verbatim = raw.strip_prefix(r"\\?\");
+    let plain = match verbatim {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => PathBuf::from(format!(r"\\{share}")),
+            None => PathBuf::from(rest),
+        },
+        None => PathBuf::from(raw),
+    };
+    let named = |name: &std::ffi::OsStr| name.to_str().is_some_and(win32_name);
+    let mut parts = plain.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return None;
+    };
+    let located = match prefix.kind() {
+        Prefix::Disk(_) => true,
+        Prefix::UNC(server, share) => named(server) && named(share),
+        _ => false,
+    };
+    let kept = located
+        && parts.next() == Some(Component::RootDir)
+        && parts.all(|c| matches!(c, Component::Normal(name) if named(name)));
+    // Windows cleans up `/`, `.` and empty names in a plain path alike when it
+    // is inspected and when it is opened. A path after `\\?\` was inspected as
+    // written, so it must not hold any: they would mean something else here.
+    let clean = verbatim.is_none_or(|rest| {
+        !rest.contains('/')
+            && plain.components().collect::<PathBuf>().as_os_str() == plain.as_os_str()
+    });
+    (kept && clean).then_some(plain)
 }
 
 /// Whether Win32 uses a folder or file name as written.
@@ -462,8 +498,18 @@ mod tests {
             "box.wsb",
             "host.rdp",
             "main.mjs",
-        ] {
-            let path = dir.path().join(name);
+            "group.xbap",
+            "table.slk",
+            "nightly.job",
+            "dark.deskthemepack",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain(RUNS.iter().map(|ext| format!("listed.{ext}")))
+        // Types that only Windows' own list holds.
+        .chain(cfg!(windows).then(|| "help.chm".to_string()))
+        {
+            let path = dir.path().join(&name);
             fs::write(&path, b"not run").unwrap();
             let err = run(Handoff::Open, &path).unwrap_err();
             assert!(
@@ -490,6 +536,28 @@ mod tests {
                 "C:\\a\\lpt\u{b9}",
                 r"C:\a\CONIN$",
                 r"\\?\UNC\server\share\aux .txt",
+                r"\\?\UNC\server\share.\a.txt",
+                r"\\server.\share\a.txt",
+                // No plain form, or one that names something else.
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\a.txt",
+                r"\\?\GLOBALROOT\Device\HarddiskVolume3\a.txt",
+                r"\\?\UNC\?\C:\a.txt",
+                r"\\?\UNC\.\C:\a.txt",
+                r"\\?\a.txt",
+                r"\\?\C:a.txt",
+                r"\\.\C:\a.txt",
+                r"\\.\pipe\a",
+                r"C:a.txt",
+                r"\a.txt",
+                // As written, these are not the files their plain forms name.
+                r"\\?\C:\a/b.txt",
+                r"\\?\C:/a.txt",
+                r"\\?\C:\a\.\b.txt",
+                r"\\?\C:\a\..\b.txt",
+                r"\\?\C:\a\\b.txt",
+                r"\\?\UNC\server\share\a/b.txt",
+                r"\\?\UNC\server/share\a.txt",
+                r"\\?\UNC\server\share\.\a.txt",
             ] {
                 assert!(native(Path::new(refused)).is_err(), "{refused}");
             }
@@ -498,6 +566,13 @@ mod tests {
                 r"C:\a\null.txt",
                 r"C:\a\COM10",
                 r"C:\a.b\c",
+                // A root the user typed, joined to a name from the list.
+                r"C:/a\b.txt",
+                r"C:\a\\b.txt",
+                r"C:\",
+                r"\\?\C:\",
+                r"\\server\share\a.txt",
+                r"\\wsl.localhost\Ubuntu\home\a.txt",
             ] {
                 assert!(native(Path::new(kept)).is_ok(), "{kept}");
             }
