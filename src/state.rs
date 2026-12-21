@@ -169,11 +169,9 @@ pub fn root() -> io::Result<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     const PROBE: &str = "PIROGUE_LOCK_PROBE";
 
@@ -218,31 +216,49 @@ mod tests {
     /// A child forked while a lock is held never holds the lock itself, even before it execs.
     #[test]
     fn a_starting_child_never_holds_the_lock() {
+        use rustix::io::{read, retry_on_intr, write};
+        use std::os::fd::{AsRawFd, BorrowedFd};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lane.lock");
         let held = lock(&path).unwrap().unwrap();
-        let (forking, forked) = mpsc::channel();
+        // Between fork and exec the child sends a byte through one pipe, then waits for a byte or
+        // the end of the other.
+        let (mut arrived, arrive) = std::io::pipe().unwrap();
+        let (hold, mut release) = std::io::pipe().unwrap();
+        let fds = (arrive.as_raw_fd(), hold.as_raw_fd(), release.as_raw_fd());
+        let wait_before_exec = move || -> io::Result<()> {
+            let (arrive, hold, release) = fds;
+            // SAFETY: this closes the child's copy of the write end, once. A parent that fails
+            // before sending its byte then still ends the wait by closing its own copy.
+            unsafe { rustix::io::close(release) };
+            // SAFETY: the parent keeps `arrive` and `hold` open until the child has execed, so
+            // the child's copies stay open while these borrows are used.
+            let (arrive, hold) =
+                unsafe { (BorrowedFd::borrow_raw(arrive), BorrowedFd::borrow_raw(hold)) };
+            retry_on_intr(|| write(arrive, b"!"))?;
+            retry_on_intr(|| read(hold, &mut [0u8]))?;
+            Ok(())
+        };
+        let mut cmd = Command::new("/usr/bin/true");
+        // SAFETY: between fork and exec the child only closes, writes and reads its own copies of
+        // the pipes. These system calls are async-signal-safe and allocate nothing.
+        unsafe { cmd.pre_exec(wait_before_exec) };
         let starter = std::thread::spawn(move || {
-            let mut cmd = Command::new("/usr/bin/true");
-            // SAFETY: the child only sleeps between fork and exec, which is async-signal-safe.
-            unsafe {
-                cmd.pre_exec(|| {
-                    std::thread::sleep(Duration::from_millis(500));
-                    Ok(())
-                });
-            }
-            forking.send(()).unwrap();
-            cmd.spawn().unwrap().wait().unwrap()
+            let status = cmd.spawn().and_then(|mut child| child.wait());
+            // The child has execed or never started. Either way its byte has come or never will.
+            drop((arrive, hold));
+            status
         });
-        forked.recv().unwrap();
-        // Let the fork happen. The child stays between fork and exec for half a second.
-        std::thread::sleep(Duration::from_millis(100));
+        // The child now waits between fork and exec with a copy of every descriptor this
+        // process had, the lock file's included.
+        let reached = arrived.read_exact(&mut [0]).is_ok();
         drop(held);
-        assert!(
-            lock(&path).unwrap().is_some(),
-            "the starting child held the lock"
-        );
-        assert!(starter.join().unwrap().success());
+        let free = lock(&path).unwrap().is_some();
+        let _ = release.write_all(b"!");
+        let status = starter.join().unwrap().unwrap();
+        assert!(reached, "the child never stopped between fork and exec");
+        assert!(free, "the starting child held the lock");
+        assert!(status.success());
     }
 
     /// One holder per process, and checking a held lock never releases it.
