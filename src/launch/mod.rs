@@ -107,6 +107,234 @@ pub fn route(opts: &Options) -> io::Result<Route> {
     }
 }
 
+/// Taking over the launch socket after a restart, in two steps. Before the
+/// new Pirogue confirms, it queues its own exclusive lock request on the lock
+/// file the previous Pirogue holds. The request is asynchronous, so Windows
+/// reports it pending, which proves it is queued in the kernel before the
+/// previous Pirogue can exit. Windows releases a lock when the process that
+/// took it exits and grants the queued request then. The endpoint is bound
+/// only once the lock is granted, so it never points here while the previous
+/// Pirogue could still resume, and no other launch can take the namespace in
+/// between. A different build claims its own namespace instead.
+#[cfg(windows)]
+pub struct Takeover {
+    lock: PathBuf,
+    ticket: PathBuf,
+    /// This process's request on the inherited lock file.
+    queued: Option<queued::Lock>,
+}
+
+#[cfg(windows)]
+impl Takeover {
+    /// `inherited` is the previous Pirogue's lock file, duplicated into this
+    /// process, used here only to check that the lock file at the usual path
+    /// is the same file. Returns None when there is no namespace to take.
+    pub fn queue(inherited: Option<std::fs::File>) -> Option<Self> {
+        let (path, key) = namespace().ok()?;
+        let lock = path.join(format!("{key}.lock"));
+        let ticket = path.join(format!("{key}.endpoint"));
+        let queued = match inherited {
+            Some(file) if same_file(&file, &lock) => {
+                let queued = queued::Lock::request(&lock).ok()?;
+                same_file(queued.file(), &lock).then_some(queued)
+            }
+            _ => None,
+        };
+        Some(Self {
+            lock,
+            ticket,
+            queued,
+        })
+    }
+
+    /// Bind once the lock is held: None while waiting for it, then the host,
+    /// or None inside when this process cannot host launches. A failed bind
+    /// closes the lock file, which releases the lock for the next launch.
+    /// Dropping a waiting takeover withdraws its request.
+    pub fn poll(&mut self) -> Option<Option<Host>> {
+        let file = match &mut self.queued {
+            Some(queued) => match queued.poll() {
+                Ok(false) => return None,
+                Ok(true) => state::Locked::inherited(self.queued.take()?.into_file()),
+                Err(_) => return Some(None),
+            },
+            None => match state::lock(&self.lock) {
+                Ok(Some(locked)) => locked,
+                _ => return Some(None),
+            },
+        };
+        Some(
+            bind(Lease {
+                _file: file,
+                ticket: self.ticket.clone(),
+            })
+            .ok(),
+        )
+    }
+}
+
+/// An exclusive lock on a whole file, requested asynchronously.
+#[cfg(windows)]
+mod queued {
+    use std::{
+        fs::File,
+        io,
+        os::windows::{
+            fs::OpenOptionsExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::Path,
+    };
+    use windows::Win32::{
+        Foundation::{ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, HANDLE},
+        Storage::FileSystem::{FILE_FLAG_OVERLAPPED, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx},
+        System::{
+            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+            Threading::CreateEventW,
+        },
+    };
+
+    pub(super) struct Lock {
+        file: Option<File>,
+        /// Written by the kernel until the request ends, so it is boxed and
+        /// outlives the request (see `Drop`).
+        overlapped: Box<OVERLAPPED>,
+        _event: OwnedHandle,
+        ended: bool,
+    }
+
+    // SAFETY: the raw pointer inside `OVERLAPPED` is an event handle value,
+    // and Windows allows file handles, events and overlapped requests to be
+    // used and completed from any thread. `Lock` is only used through `&mut`
+    // or by value, so it is never shared between threads.
+    unsafe impl Send for Lock {}
+
+    impl Lock {
+        /// Ask for the same whole-file range `std::fs::File::lock` uses, so
+        /// it conflicts exactly with every other Pirogue's lock.
+        pub(super) fn request(path: &Path) -> io::Result<Self> {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED.0)
+                .open(path)?;
+            // SAFETY: creates a new, unnamed, manual-reset event. The handle is
+            // owned below and closed on drop.
+            let event =
+                unsafe { CreateEventW(None, true, false, None) }.map_err(io::Error::other)?;
+            // SAFETY: `event` was just created and nothing else owns it.
+            let event = unsafe { OwnedHandle::from_raw_handle(event.0) };
+            let mut overlapped = Box::new(OVERLAPPED {
+                hEvent: HANDLE(event.as_raw_handle()),
+                ..Default::default()
+            });
+            // SAFETY: the file handle is open and was opened for overlapped
+            // I/O. `overlapped` is a heap allocation owned by the returned
+            // value, which keeps it until the request has ended (see `Drop`).
+            let result = unsafe {
+                LockFileEx(
+                    HANDLE(file.as_raw_handle()),
+                    LOCKFILE_EXCLUSIVE_LOCK,
+                    None,
+                    u32::MAX,
+                    u32::MAX,
+                    &mut *overlapped,
+                )
+            };
+            let ended = match result {
+                Ok(()) => true,
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => false,
+                Err(e) => return Err(io::Error::other(e)),
+            };
+            Ok(Self {
+                file: Some(file),
+                overlapped,
+                _event: event,
+                ended,
+            })
+        }
+
+        pub(super) fn file(&self) -> &File {
+            self.file.as_ref().expect("the file stays until into_file")
+        }
+
+        /// Whether the lock is held now.
+        pub(super) fn poll(&mut self) -> io::Result<bool> {
+            if self.ended {
+                return Ok(true);
+            }
+            let mut n = 0;
+            // SAFETY: the handle and `overlapped` are the ones the request was
+            // made with, both still alive. This call does not wait.
+            match unsafe {
+                GetOverlappedResult(
+                    HANDLE(self.file().as_raw_handle()),
+                    &*self.overlapped,
+                    &mut n,
+                    false,
+                )
+            } {
+                Ok(()) => {
+                    self.ended = true;
+                    Ok(true)
+                }
+                Err(e) if e.code() == ERROR_IO_INCOMPLETE.to_hresult() => Ok(false),
+                Err(e) => {
+                    self.ended = true;
+                    Err(io::Error::other(e))
+                }
+            }
+        }
+
+        /// The file that holds the lock. Only after `poll` returned true.
+        pub(super) fn into_file(mut self) -> File {
+            self.file.take().expect("the file stays until into_file")
+        }
+    }
+
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            if let Some(file) = &self.file
+                && !self.ended
+            {
+                let handle = HANDLE(file.as_raw_handle());
+                let mut n = 0;
+                // SAFETY: cancels this request only, then waits for it to end,
+                // so the kernel is done with `overlapped` before it is freed.
+                unsafe {
+                    let _ = CancelIoEx(handle, Some(&*self.overlapped));
+                    let _ = GetOverlappedResult(handle, &*self.overlapped, &mut n, true);
+                }
+            }
+        }
+    }
+}
+
+/// Whether an open file is the file at `path`, by volume and file index.
+#[cfg(windows)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let id = |f: &std::fs::File| {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `f` is an open file for the call, and `info` is a live,
+        // aligned local the call fills.
+        unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+        Some((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    };
+    let Ok(other) = regular(path) else {
+        return false;
+    };
+    id(file).is_some_and(|a| Some(a) == id(&other))
+}
+
 fn namespace() -> io::Result<(PathBuf, String)> {
     let base = state::root()?;
     state::private(&base, true)?;
@@ -303,6 +531,11 @@ impl Host {
 }
 
 impl Inbox {
+    /// The launch lock, for the next Pirogue to inherit on a restart.
+    #[cfg(windows)]
+    pub fn lock(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        self._lease._file.handle()
+    }
     pub fn next(&self) -> Option<Incoming> {
         self.requests.try_recv().ok()
     }

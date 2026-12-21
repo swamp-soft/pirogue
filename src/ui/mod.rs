@@ -9,6 +9,8 @@ mod find;
 mod icon;
 mod monitor;
 mod palette;
+#[cfg(windows)]
+pub(crate) mod restart;
 pub(crate) use monitor::Monitor;
 pub(crate) mod saved;
 mod storage;
@@ -80,11 +82,19 @@ enum Intent {
     Theme(Theme),
     /// Show colours apps choose themselves in the theme's colours, or not.
     TerminalColors(bool),
+    #[cfg(windows)]
+    Overlay(Overlay),
+    /// Restart this executable, or the build at this path, keeping every session.
+    #[cfg(windows)]
+    Restart(Option<PathBuf>),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Overlay {
     Theme,
     Commands,
+    /// Ask for another build to restart into.
+    #[cfg(windows)]
+    Build,
 }
 
 pub struct Workbench {
@@ -110,6 +120,15 @@ pub struct Workbench {
     geometry: saved::Geometry,
     /// The Files folder saved last time, kept when this window never shows Files.
     saved_files: Option<PathBuf>,
+    /// A restart the desktop should begin after this frame.
+    #[cfg(windows)]
+    restart: Option<restart::Target>,
+    /// QA: restart once this file appears.
+    #[cfg(windows)]
+    qa_restart: Option<PathBuf>,
+    /// QA: with `qa_restart`, the new Pirogue writes `--qa-shot` instead.
+    #[cfg(windows)]
+    qa_after: Option<PathBuf>,
 }
 
 impl Workbench {
@@ -124,8 +143,22 @@ impl Workbench {
         Self::window(ctx, opts, ctx.viewport_id())
     }
     fn window(ctx: &egui::Context, opts: crate::Options, window: egui::ViewportId) -> Self {
+        #[cfg(windows)]
+        let (shot, qa_after) = if opts.qa_restart.is_some() {
+            (None, opts.shot)
+        } else {
+            (opts.shot, None)
+        };
+        #[cfg(not(windows))]
+        let shot = opts.shot;
         let mut app = Self {
             close_permitted: false,
+            #[cfg(windows)]
+            restart: None,
+            #[cfg(windows)]
+            qa_restart: opts.qa_restart,
+            #[cfg(windows)]
+            qa_after,
             logo: logo_texture(ctx, opts.theme),
             logo_theme: opts.theme,
             page: opts.page,
@@ -147,7 +180,7 @@ impl Workbench {
             root: opts.root,
             pending_file: opts.file,
             overlay: opts.qa_overlay.map(palette::Palette::new),
-            capture: opts.shot.map(Capture::new),
+            capture: shot.map(Capture::new),
         };
         app.terminals.set_board(opts.lane_key, opts.workspace);
         if let Some(saved) = &opts.saved {
@@ -222,6 +255,12 @@ impl Workbench {
                 theme.apply(ctx);
             }
             Intent::TerminalColors(on) => self.terminals.themed = on,
+            #[cfg(windows)]
+            Intent::Overlay(mode) => self.overlay = Some(palette::Palette::new(mode)),
+            #[cfg(windows)]
+            Intent::Restart(build) => {
+                self.restart = Some(build.map_or(restart::Target::This, restart::Target::Build));
+            }
             Intent::Browse(path) => {
                 self.root = path;
                 self.browser.open(&self.root);
@@ -590,6 +629,15 @@ impl Workbench {
             && let Some(path) = self.pending_file.take()
         {
             self.accept(ctx, Intent::Open(path, None));
+        }
+        #[cfg(windows)]
+        if let Some(path) = &self.qa_restart {
+            if path.exists() {
+                self.qa_restart = None;
+                self.restart = Some(restart::Target::This);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
         }
         self.apps.poll(ctx);
         self.browser.poll(ctx);
@@ -1021,6 +1069,8 @@ mod header_tests {
             qa_overlay: None,
             qa_close: false,
             qa_compose: false,
+            #[cfg(windows)]
+            qa_restart: None,
             size: [900., 540.],
             native_frame: false,
             osc52: true,

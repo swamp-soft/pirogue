@@ -2,6 +2,8 @@
 //! complete workbench, independently scheduled by eframe. A move exchanges
 //! Rust ownership of a live tab in one callback on the UI thread.
 mod drag;
+#[cfg(windows)]
+mod restart;
 use super::{Page, Workbench, app_icon, chrome, style::Theme, term::transfer::Request};
 use crate::Options;
 use eframe::App as _;
@@ -40,6 +42,7 @@ impl Window {
             && !a.apps.modal()
             && !a.storage.modal()
             && !a.storage.busy()
+            && !a.browser.modal()
             && a.terminals.can_receive(n)
     }
     fn label(&self) -> String {
@@ -60,6 +63,13 @@ struct Windows {
     drag: Option<drag::Drag>,
     #[cfg(not(target_arch = "wasm32"))]
     inbox: Option<crate::launch::Inbox>,
+    /// Whether this desktop saves preferences, for a restart to carry over.
+    #[cfg(windows)]
+    persist: bool,
+    #[cfg(windows)]
+    restart: Option<super::restart::Restart>,
+    #[cfg(windows)]
+    arrival: Option<restart::Arrival>,
 }
 
 impl Desktop {
@@ -90,6 +100,12 @@ impl Desktop {
                 drag: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 inbox,
+                #[cfg(windows)]
+                persist,
+                #[cfg(windows)]
+                restart: None,
+                #[cfg(windows)]
+                arrival: None,
             })),
             persist,
         }
@@ -117,6 +133,16 @@ impl eframe::App for Desktop {
         input.dropped_files.clear();
         input.hovered_files.clear();
     }
+    /// eframe calls this before every root pass, and alone when a late
+    /// redraw means no ui pass runs. A restart in flight must not wait for
+    /// the window to be painted: the old Pirogue would keep its tabs stopped,
+    /// and the new one would hold the launch lock without answering.
+    #[cfg(windows)]
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let mut state = self.state.lock().unwrap();
+        state.poll_restart(ctx);
+        state.settle(ctx);
+    }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
         state.draw(ui, frame.gl().map(AsRef::as_ref));
@@ -135,6 +161,12 @@ impl eframe::App for Desktop {
         }
     }
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        // Nothing here is this process's yet: the previous Pirogue may still
+        // resume every session and keeps its own preferences.
+        #[cfg(windows)]
+        if pirogue::terminal::pty::is_provisional() {
+            return;
+        }
         let mut state = self.state.lock().unwrap();
         if self.persist
             && let Some(front) = state.live.iter().max_by_key(|w| w.front)
@@ -153,6 +185,10 @@ impl eframe::App for Desktop {
 }
 
 impl Windows {
+    #[cfg(not(windows))]
+    fn restarting(&self) -> bool {
+        false
+    }
     fn index(&self, id: Id) -> Option<usize> {
         self.live.iter().position(|w| w.id == id)
     }
@@ -401,9 +437,11 @@ impl Windows {
         #[cfg(not(target_arch = "wasm32"))]
         while let Some(incoming) = self.inbox.as_ref().and_then(|inbox| inbox.next()) {
             if let Some((options, origin, reply)) = incoming.take() {
-                let _ = reply.try_send(self.route(ctx, options, origin));
+                let _ = reply.try_send(!self.restarting() && self.route(ctx, options, origin));
             }
         }
+        #[cfg(windows)]
+        self.poll_restart(ctx);
         let id = ctx.viewport_id();
         let Some(index) = self.index(id) else {
             if id == ROOT && !self.live.is_empty() && ctx.input(|i| i.viewport().close_requested())
@@ -434,6 +472,10 @@ impl Windows {
             self.live[index].app.terminals.movement.choices = choices;
         }
         self.drag_escape(ctx);
+        #[cfg(windows)]
+        if self.holding() {
+            restart::hold_input(ctx);
+        }
         let app = &mut self.live[index].app;
         app.paint(ui, gl);
         self.applied = app.theme;
@@ -457,6 +499,26 @@ impl Windows {
                 crate::ui::copy::text(ctx, text);
             }
         }
+        #[cfg(windows)]
+        {
+            if let Some(r) = &self.restart {
+                restart::overlay(ctx, self.applied, &r.message());
+            } else if let Some(message) = self.arrival_message() {
+                restart::overlay(ctx, self.applied, &message);
+            }
+            if let Some(target) = self.live[index].app.restart.take() {
+                self.request_restart(ctx, target, index);
+            }
+            if id == ROOT {
+                self.confirm_arrival(ctx);
+            }
+            // The image paste hook reads keys before egui, so it must not
+            // reach a tab while tabs are in flight.
+            if self.holding() {
+                crate::ui::term::paste_key::publish(None);
+            }
+        }
+        let app = &mut self.live[index].app;
         if app.close_permitted {
             self.close(ctx, index, gl);
             return;

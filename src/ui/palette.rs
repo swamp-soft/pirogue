@@ -18,7 +18,18 @@ enum Choice {
     Theme(Theme),
     /// Toggle theme colours for colours that apps choose. Holds the current state.
     TerminalColors(bool),
+    /// Restart this executable without stopping any terminal program.
+    #[cfg(windows)]
+    Restart,
+    /// The same, into a build the user names.
+    #[cfg(windows)]
+    RestartBuild,
 }
+
+#[cfg(windows)]
+const RESTARTS: [Choice; 2] = [Choice::Restart, Choice::RestartBuild];
+#[cfg(not(windows))]
+const RESTARTS: [Choice; 0] = [];
 
 impl Choice {
     fn label(self) -> String {
@@ -27,6 +38,10 @@ impl Choice {
             Self::Monitor(view) => format!("Hogwatch   /   {}", view.label()),
             Self::Theme(theme) => format!("Theme   /   {}", theme.name()),
             Self::TerminalColors(_) => "Terminal   /   Use theme colours in every app".into(),
+            #[cfg(windows)]
+            Self::Restart => "Restart Pirogue   /   keep sessions".into(),
+            #[cfg(windows)]
+            Self::RestartBuild => "Restart Pirogue   /   another build…".into(),
         }
     }
     fn intent(self) -> Intent {
@@ -35,6 +50,10 @@ impl Choice {
             Self::Monitor(v) => Intent::Monitor(v),
             Self::Theme(t) => Intent::Theme(t),
             Self::TerminalColors(on) => Intent::TerminalColors(!on),
+            #[cfg(windows)]
+            Self::Restart => Intent::Restart(None),
+            #[cfg(windows)]
+            Self::RestartBuild => Intent::Overlay(Overlay::Build),
         }
     }
     fn matches(self, query: &str) -> bool {
@@ -118,6 +137,17 @@ impl Choice {
                 );
                 42.
             }
+            #[cfg(windows)]
+            Self::Restart | Self::RestartBuild => {
+                icon::draw(
+                    ui.painter(),
+                    Icon::Reload,
+                    center + vec2(20., 0.),
+                    18.,
+                    p.secondary,
+                );
+                42.
+            }
         };
         let label = match self {
             Self::Theme(t) if !full => t.name().to_owned(),
@@ -162,6 +192,10 @@ impl Palette {
         themed: bool,
         intent: &mut Option<Intent>,
     ) -> bool {
+        #[cfg(windows)]
+        if matches!(self.mode, Overlay::Build) {
+            return self.build(ctx, theme, intent);
+        }
         let full = matches!(self.mode, Overlay::Commands);
         let p = theme.paint();
         let id = egui::Id::unique(("palette", full));
@@ -199,6 +233,7 @@ impl Palette {
                 .chain(Monitor::ALL.into_iter().map(Choice::Monitor))
                 .chain(Theme::all().map(Choice::Theme))
                 .chain(std::iter::once(Choice::TerminalColors(themed)))
+                .chain(RESTARTS)
                 .filter(|c| {
                     if full {
                         c.matches(&q)
@@ -211,7 +246,7 @@ impl Palette {
             // max height alone grows the list by one footer per frame.
             // Reserve whole rows from the viewport, even while filtering.
             let max_rows = if full {
-                Page::ALL.len() + Monitor::ALL.len() + Theme::all().len() + 1
+                Page::ALL.len() + Monitor::ALL.len() + Theme::all().len() + 1 + RESTARTS.len()
             } else {
                 Theme::all().len()
             };
@@ -274,6 +309,57 @@ impl Palette {
         });
         answer.should_close() || intent.is_some()
     }
+
+    /// Ask which build to restart into. The path is checked when staging.
+    #[cfg(windows)]
+    fn build(&mut self, ctx: &egui::Context, theme: Theme, intent: &mut Option<Intent>) -> bool {
+        let p = theme.paint();
+        let id = egui::Id::unique("palette-build");
+        let area = egui::Modal::default_area(id).fade_in(false);
+        let answer = egui::Modal::new(id)
+            .area(area)
+            .frame(w::card(p, 20))
+            .show(ctx, |ui| {
+                let width = (ctx.content_rect().width() - 96.).clamp(260., 480.);
+                ui.set_width(width);
+                w::title(ui, p, "Restart into another build");
+                ui.add_space(2.);
+                w::caption(
+                    ui,
+                    p,
+                    "Choose a folder with pirogue.exe and piro.exe from one build. \
+                 Pirogue copies them to its local folder and hands every live \
+                 session to the copy. If it cannot start, your sessions stay here.",
+                );
+                ui.add_space(10.);
+                let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+                w::field(
+                    ui,
+                    p,
+                    "build",
+                    &mut self.filter,
+                    "Folder or pirogue.exe",
+                    width,
+                )
+                .request_focus();
+                ui.add_space(10.);
+                let path = self.filter.trim().trim_matches('"');
+                let go = ui
+                    .horizontal(|ui| {
+                        ui.add_enabled_ui(!path.is_empty(), |ui| {
+                            w::action(ui, p, Icon::Reload, "Restart", w::Tone::Primary).clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
+                if (go || enter) && !path.is_empty() {
+                    *intent = Some(Intent::Restart(Some(path.into())));
+                }
+                ui.add_space(6.);
+                w::caption(ui, p, "Enter Restart      Esc Cancel");
+            });
+        answer.should_close() || intent.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -320,6 +406,46 @@ mod tests {
         crate::ui::style::fonts(&ctx);
         Theme::BAYOU.apply(&ctx);
         ctx
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restart_commands_are_found_and_the_build_prompt_needs_a_path() {
+        let ctx = context();
+        let size = vec2(560., 420.);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut palette = Palette::new(Overlay::Commands);
+        palette.filter = "restart".into();
+        for step in 0..3 {
+            frame(&ctx, &mut palette, size, step, vec![]);
+        }
+        let (shown, _) = frame(&ctx, &mut palette, size, 3, vec![]);
+        position(&shown, "Restart Pirogue   /   keep sessions");
+        position(&shown, "Restart Pirogue   /   another build…");
+        let (_, chosen) = frame(&ctx, &mut palette, size, 4, vec![key(Key::Enter)]);
+        assert!(matches!(chosen, Some(Intent::Restart(None))));
+
+        let mut prompt = Palette::new(Overlay::Build);
+        for step in 5..8 {
+            frame(&ctx, &mut prompt, size, step, vec![]);
+        }
+        let (_, none) = frame(&ctx, &mut prompt, size, 8, vec![key(Key::Enter)]);
+        assert!(none.is_none(), "an empty path starts nothing");
+        let typed = egui::Event::Text("\"C:\\builds\\next\" ".into());
+        frame(&ctx, &mut prompt, size, 9, vec![typed]);
+        let (_, go) = frame(&ctx, &mut prompt, size, 10, vec![key(Key::Enter)]);
+        match go {
+            Some(Intent::Restart(Some(path))) => {
+                assert_eq!(path, std::path::Path::new("C:\\builds\\next"));
+            }
+            _ => panic!("Enter should restart into the typed build"),
+        }
     }
 
     #[test]

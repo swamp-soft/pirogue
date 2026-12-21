@@ -1,6 +1,8 @@
 mod close;
 mod color;
 mod compose;
+#[cfg(windows)]
+pub(crate) mod handoff;
 mod interaction;
 mod lanes;
 mod links;

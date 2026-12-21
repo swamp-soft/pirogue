@@ -145,6 +145,8 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
             qa_overlay: None,
             qa_close: false,
             qa_compose: false,
+            #[cfg(windows)]
+            qa_restart: None,
             size: [560., 420.],
             native_frame: false,
             osc52: true,

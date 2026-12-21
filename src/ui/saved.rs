@@ -55,6 +55,11 @@ fn valid(value: &str) -> bool {
 }
 
 impl Saved {
+    /// Every stored key and value, for a restart to carry to the next Pirogue.
+    #[cfg(windows)]
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (*k, v.as_str()))
+    }
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0.get(key).map(String::as_str)
     }

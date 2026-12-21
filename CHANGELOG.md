@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Restart without closing tabs.** On Windows, **Restart Pirogue** in the command palette starts a fresh Pirogue, hands it every live terminal and closes the old one. Programs keep running with their screen, scrollback, splits and lanes, and windows return to their places and pages. **Another build…** runs a different build the same way. If the new process cannot take over, nothing moves.
 - **Copying reaches the system clipboard again.** Since the egui 0.38 update, copies from terminals, Files and text fields stayed inside Pirogue. A selection also survives agent interfaces that redraw the screen, and Ctrl+C copies what you last saw highlighted instead of interrupting. On Windows the clipboard is written off the UI thread with retries, and the status bar reports the copy or names the program holding the clipboard.
 - **Open and show files.** Files can open in their default app, with **Open with…** on Windows, or be shown in Explorer, Finder or the containing folder. Programs, scripts and other types known to run code are refused.
 - **Web links.** Ctrl+click (Cmd+click on a Mac) an `http` or `https` address in a terminal to open it in your default browser. Right-click one for **Open link** or **Copy link address**. Trailing punctuation and unmatched brackets are left out. A link a program marks with OSC 8 opens its real target, which the tooltip shows first.

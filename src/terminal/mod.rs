@@ -12,6 +12,10 @@ mod web;
 pub use colors::{Palette, Retint};
 pub use recipient::{session_programs, working_dirs};
 pub mod input;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pty;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod snapshot;
 
 use crate::clock::{Duration, Instant};
 use crate::files::{invalid, regular};
@@ -162,7 +166,8 @@ struct Shared {
     output: AtomicU64,
     bell: AtomicBool,
     info: Mutex<Info>,
-    tx: OnceLock<EventLoopSender>,
+    /// Replaced when a restart is abandoned and a new event loop starts.
+    tx: Mutex<Option<EventLoopSender>>,
     write: Mutex<Option<copy::Write>>,
     read: Mutex<Option<copy::Read>>,
 }
@@ -183,10 +188,13 @@ impl Listener {
                 palette,
                 burst: (Instant::now(), 0),
             }),
-            tx: OnceLock::new(),
+            tx: Mutex::new(None),
             write: Mutex::new(None),
             read: Mutex::new(None),
         }))
+    }
+    fn set_sender(&self, tx: &EventLoopSender) {
+        *self.0.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
     }
     fn wake(&self) {
         if !self.0.dirty.swap(true, Ordering::AcqRel) {
@@ -257,8 +265,9 @@ impl EventListener for Listener {
                     _ => return,
                 };
                 info.burst.1 += 1;
+                let tx = self.0.tx.lock().ok().and_then(|tx| tx.clone());
                 if response.len() <= 1024
-                    && let Some(tx) = self.0.tx.get()
+                    && let Some(tx) = tx
                 {
                     let _ = tx.send(Msg::Input(response.into_bytes().into()));
                 }
@@ -392,6 +401,16 @@ pub struct Terminal {
     pub display: Display,
     #[cfg(target_arch = "wasm32")]
     host: web::Host,
+    /// The live pseudoconsole, shared with the event loop's PTY.
+    #[cfg(windows)]
+    console: Arc<pty::Session>,
+    /// Reports when the event loop let go of the PTY.
+    #[cfg(windows)]
+    run: Option<pty::Gone>,
+    /// An adopted terminal's event loop, started once the previous Pirogue
+    /// can no longer resume the session.
+    #[cfg(windows)]
+    parked: Option<EventLoop<pty::Pty, Listener>>,
 }
 
 impl Terminal {
@@ -462,17 +481,14 @@ impl Terminal {
             .to_str()
             .ok_or_else(|| invalid("Invalid program path"))?
             .to_string();
-        // Alacritty escapes arguments, but its Windows command-line builder
-        // appends the executable verbatim with a null lpApplicationName.
+        // Pirogue's ConPTY backend quotes the executable and escapes each
+        // argument with a null lpApplicationName, as Alacritty's does.
         #[cfg(windows)]
-        let program = {
-            if program.contains('"') {
-                return Err(invalid("Invalid executable name"));
-            }
-            format!("\"{program}\"")
-        };
+        if program.contains('"') {
+            return Err(invalid("Invalid executable name"));
+        }
         let mut options = tty::Options {
-            shell: Some(tty::Shell::new(program, args)),
+            shell: Some(tty::Shell::new(program, args.clone())),
             working_directory: Some(dir.to_path_buf()),
             drain_on_exit: true,
             env: [
@@ -513,16 +529,24 @@ impl Terminal {
             &size,
             proxy.clone(),
         )));
-        let pty = tty::new(&options, size.window(), 0)?;
         #[cfg(windows)]
-        let child_pid = pty.child_watcher().pid().map(|pid| pid.get());
+        let (console, pty, gone) = {
+            let console = pty::Session::spawn(path, &args, dir, &options.env, size.window())?;
+            let (pty, gone) = console.pty()?;
+            (console, pty, gone)
+        };
+        #[cfg(windows)]
+        let child_pid = Some(console.pid());
+        #[cfg(unix)]
+        let pty = tty::new(&options, size.window(), 0)?;
         #[cfg(unix)]
         let child_pid = Some(pty.child().id());
         let run = EventLoop::new(state.clone(), proxy.clone(), pty, true, false)?;
         let tx = run.channel();
-        let _ = proxy.0.tx.set(tx.clone());
-        // The detached loop owns the PTY. Its destructor can wait for console
-        // drainage on Windows and must never run on the paint thread.
+        proxy.set_sender(&tx);
+        // The detached loop owns the PTY and drops it on its own thread as it
+        // ends. Its destructor can wait for console drainage on Windows and
+        // must never run on the paint thread, so the loop is never joined.
         drop(run.spawn());
         proxy.wake();
         Ok(Self {
@@ -534,6 +558,12 @@ impl Terminal {
             size,
             gesture: Mutex::default(),
             display: Display::default(),
+            #[cfg(windows)]
+            console,
+            #[cfg(windows)]
+            run: Some(gone),
+            #[cfg(windows)]
+            parked: None,
         })
     }
     /// Process created with this PTY. Its identity never comes from terminal output.
@@ -797,6 +827,192 @@ fn config(osc52: bool) -> Config {
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+/// A terminal whose event loop stopped so its session can move to a newer
+/// Pirogue. The program keeps running and its output waits in the PTY.
+#[cfg(windows)]
+pub struct Outgoing {
+    console: Arc<pty::Session>,
+    run: Option<pty::Gone>,
+    state: Arc<FairMutex<Term<Listener>>>,
+    session: String,
+    frozen: Option<pty::Frozen>,
+}
+
+/// One terminal in transit, as the next Pirogue receives it.
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Parcel {
+    pub handles: pty::Handles,
+    /// An encoded `snapshot::Snapshot`.
+    pub screen: Vec<u8>,
+    /// Output read before the handoff and not yet parsed.
+    pub pending: Vec<u8>,
+    pub session: String,
+}
+
+#[cfg(windows)]
+impl Terminal {
+    /// Whether this Windows build hides the session's console, so it can
+    /// never move to another Pirogue.
+    pub fn hides_console(&self) -> bool {
+        !self.console.transferable()
+    }
+
+    /// Whether this session can move to another Pirogue process.
+    pub fn transferable(&self) -> bool {
+        !self.exited() && self.run.is_some() && self.parked.is_none() && self.console.transferable()
+    }
+
+    /// Stop the event loop without closing the session. Never blocks, so the
+    /// paint thread can call it. Finish with `Outgoing::pack` on a worker.
+    pub fn begin_handoff(&mut self) -> io::Result<Outgoing> {
+        // Hold first: a program that exits from here on leaves its console
+        // for the handoff instead of closing it under the check below.
+        self.console.hold();
+        if !self.transferable() {
+            self.console.unhold();
+            return Err(invalid("This terminal cannot move to another Pirogue"));
+        }
+        let run = self.run.take();
+        let _ = self.tx.send(Msg::Shutdown);
+        Ok(Outgoing {
+            console: self.console.clone(),
+            run,
+            state: self.state.clone(),
+            session: self.session.clone(),
+            frozen: None,
+        })
+    }
+
+    /// Undo `begin_handoff` after the next Pirogue failed. Output that arrived
+    /// meanwhile is parsed now. Blocks only until the stopped loop let go of
+    /// the PTY, which a frozen session lets it do at once.
+    pub fn resume(&mut self, mut out: Outgoing) -> io::Result<()> {
+        if let Some(run) = out.run.take() {
+            run.wait();
+        }
+        // Build the new loop while the session is still held, so a failure
+        // here leaves the session open instead of closing it.
+        let (pty, gone) = self.console.pty()?;
+        let run = EventLoop::new(self.state.clone(), self.proxy.clone(), pty, true, false)?;
+        match out.frozen.take() {
+            Some(frozen) => self.console.thaw(frozen.pending)?,
+            None => self.console.unhold(),
+        }
+        self.tx = run.channel();
+        self.proxy.set_sender(&self.tx);
+        drop(run.spawn());
+        self.run = Some(gone);
+        // The window may have resized while the old loop was stopped, and
+        // that resize never reached the console.
+        let _ = self.tx.send(Msg::Resize(self.size.window()));
+        self.proxy.wake();
+        Ok(())
+    }
+
+    /// Start an adopted terminal's pipes and event loop. Call only after the
+    /// previous Pirogue confirmed it will not resume the session: until then
+    /// this process neither reads its output nor answers the program.
+    pub fn activate(&mut self) -> io::Result<()> {
+        let Some(parked) = self.parked.take() else {
+            return Ok(());
+        };
+        if let Err(e) = self.console.thaw(Vec::new()) {
+            // No loop will run here, so the tab can never move again.
+            self.run = None;
+            return Err(e);
+        }
+        drop(parked.spawn());
+        let _ = self.tx.send(Msg::Resize(self.size.window()));
+        self.proxy.wake();
+        Ok(())
+    }
+
+    /// Rebuild a terminal handed over by a previous Pirogue, with the same
+    /// OSC 52 policy it had there. It shows the captured screen but stays
+    /// idle until `activate`.
+    ///
+    /// # Safety
+    /// The handles in `parcel` must have been duplicated into this process by
+    /// its parent for exclusive use here, and not be owned by anything else.
+    pub unsafe fn adopt(
+        parcel: Parcel,
+        palette: Palette,
+        wake: Sender<()>,
+        osc52: bool,
+    ) -> io::Result<Self> {
+        let snapshot = snapshot::Snapshot::decode(&parcel.screen)?;
+        let (cols, rows) = snapshot.size();
+        if !(2..=640).contains(&cols) || !(1..=256).contains(&rows) {
+            return Err(invalid("Damaged terminal snapshot"));
+        }
+        if parcel.session.len() != 32 || !parcel.session.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Damaged terminal identity"));
+        }
+        let size = Size::new(cols as u16, rows as u16, 8, 16);
+        let proxy = Listener::new(wake, size, palette);
+        let mut term = Term::new(config(osc52), &size, proxy.clone());
+        snapshot.restore(&mut term);
+        let state = Arc::new(FairMutex::new(term));
+        // SAFETY: guaranteed by the caller.
+        let console = unsafe { pty::Session::adopt(parcel.handles, parcel.pending)? };
+        let (pty, gone) = console.pty()?;
+        let parked = EventLoop::new(state.clone(), proxy.clone(), pty, true, false)?;
+        let tx = parked.channel();
+        proxy.set_sender(&tx);
+        proxy.wake();
+        Ok(Self {
+            state,
+            proxy,
+            tx,
+            child_pid: Some(console.pid()),
+            session: parcel.session,
+            size,
+            gesture: Mutex::default(),
+            display: Display::default(),
+            run: Some(gone),
+            parked: Some(parked),
+            console,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Outgoing {
+    /// Wait until the stopped loop let go of the PTY, so a later `resume`
+    /// on the paint thread does not wait. Runs on a worker.
+    pub fn settle(&mut self) {
+        if let Some(run) = &self.run {
+            run.wait();
+        }
+    }
+
+    /// Join the stopped loop, stop the pipes without losing output, capture
+    /// the screen and duplicate every handle into `target`. Runs on a worker.
+    pub fn pack(&mut self, target: ::windows::Win32::Foundation::HANDLE) -> io::Result<Parcel> {
+        if let Some(run) = self.run.take() {
+            run.wait();
+        }
+        if self.frozen.is_none() {
+            self.frozen = Some(self.console.freeze(std::time::Duration::from_secs(2))?);
+        }
+        // Hold the emulator only while copying it, not while encoding.
+        let snapshot = snapshot::Snapshot::take(&mut self.state.lock());
+        let screen = snapshot.encode()?;
+        let handles = self.console.export(target)?;
+        Ok(Parcel {
+            handles,
+            screen,
+            pending: self
+                .frozen
+                .as_ref()
+                .map(|f| f.pending.clone())
+                .unwrap_or_default(),
+            session: self.session.clone(),
+        })
     }
 }
 

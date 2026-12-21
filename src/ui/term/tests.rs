@@ -653,6 +653,18 @@ fn desktop_pty_compose() {
             .lines()
             .any(|l| l.trim() == "composed-text marker")
     });
+    // A tab whose program ended closes on restart, so its unsent draft
+    // holds the restart until the user keeps or drops it.
+    #[cfg(windows)]
+    {
+        assert_eq!(h.tabs.hold_reason(), None);
+        h.send(Event::Text("exit".into()));
+        h.send(enter());
+        h.wait("shell exit", Terminal::exited);
+        h.tabs.tabs[0].composer.text = "unsent".into();
+        let why = h.tabs.hold_reason().expect("the draft holds the restart");
+        assert!(why.contains("unsent draft"), "{why}");
+    }
 }
 
 /// Use an owned fixture and real PTY. The system clipboard is never touched.

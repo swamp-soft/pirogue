@@ -17,6 +17,12 @@ test documents to source control.
   `python3 tools/sync_themes.py ../hogwatch --check` when both trees are present.
   The check covers the theme engine, native title bar, guide, template and
   common packaging helpers. Both repositories build independently.
+- `src/ui/restart.rs` and `src/ui/desktop/restart.rs` restart Pirogue on
+  Windows. The old process stops each tab, captures its screen with
+  `src/terminal/snapshot.rs` and duplicates the ConPTY handles of
+  `src/terminal/pty/` into a process it started. The old process exits only
+  after that process confirms. Until then it can resume every session. Never
+  send handles through the launch socket, and keep each tab's OSC 52 policy.
 - `src/bin/piro.rs` and `src/cli.rs` own synchronous CLI parsing and output.
 - `src/shell/` passes argument tokens to native programs. Keep the system shell
   opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
@@ -107,6 +113,11 @@ Opt-in tests require extra resources. Select each explicitly.
   CLI path to check a release archive.
 - `cargo test --locked --bin pirogue hidden_frame_routes_native_hits -- --ignored`
   verifies Windows hit targets using a private hidden window.
+- `py -3 tools/check_restart.py target/debug` restarts a two-window
+  workbench on an isolated desktop. It checks that every shell keeps its
+  process ID, that windows return to their places, that the launch lock is
+  never free and that routing moves to the new process.
+  `--qa-overlay restart` captures the build prompt.
 - `py -3 tools/check_windows.py target/debug` exercises native Windows tab
   routing and transfers in both directions. It creates an isolated desktop,
   verifies all window handles and never switches the input desktop.
