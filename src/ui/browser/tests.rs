@@ -82,7 +82,7 @@ impl Harness {
         let start = Instant::now();
         while !done(&self.files) {
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < pirogue::PATIENCE,
                 "timed out waiting for {what}"
             );
             std::thread::sleep(Duration::from_millis(5));

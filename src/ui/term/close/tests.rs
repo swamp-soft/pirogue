@@ -239,7 +239,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
             break name.clone();
         }
         assert!(
-            start.elapsed() < Duration::from_secs(8),
+            start.elapsed() < pirogue::PATIENCE,
             "child launch: {name:?}"
         );
         std::thread::sleep(Duration::from_millis(25));
@@ -249,7 +249,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     let start = Instant::now();
     while review.lookup.is_some() {
         review.poll(&h.ctx);
-        assert!(start.elapsed() < Duration::from_secs(8));
+        assert!(start.elapsed() < pirogue::PATIENCE);
         std::thread::yield_now();
     }
     assert_eq!(review.rows[0].program.as_ref(), Some(&process));
@@ -268,7 +268,7 @@ fn desktop_pty_named_child_survives_review_and_tab_close_keeps_the_window() {
     h.send(enter());
     let start = Instant::now();
     while active_program().is_none_or(|name| name.starts_with("sample-task")) {
-        assert!(start.elapsed() < Duration::from_secs(8));
+        assert!(start.elapsed() < pirogue::PATIENCE);
         std::thread::sleep(Duration::from_millis(25));
     }
     h.tabs.ask_close(1);

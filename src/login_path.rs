@@ -240,13 +240,10 @@ pub fn finder_login_path() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PATIENCE;
     use std::time::Instant;
 
     const MARK: &str = "__PIROGUE_LOGIN_PATH_00000000000000aa__";
-
-    /// Far longer than a working shell takes to answer on a loaded machine, so a test that
-    /// reaches it has found a defect, not a slow runner. Jobs that must outlast it sleep 300 s.
-    const PATIENCE: Duration = Duration::from_secs(60);
 
     fn marked(path: &str) -> Vec<u8> {
         format!("{MARK}{path}\n{MARK}").into_bytes()

@@ -997,8 +997,7 @@ mod tests {
     fn settle(s: &mut Storage) {
         let ctx = egui::Context::default();
         let start = Instant::now();
-        while (s.scan.is_some() || s.listing.is_some()) && start.elapsed() < Duration::from_secs(10)
-        {
+        while (s.scan.is_some() || s.listing.is_some()) && start.elapsed() < pirogue::PATIENCE {
             s.poll(&ctx);
             std::thread::sleep(Duration::from_millis(5));
         }

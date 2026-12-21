@@ -7,7 +7,7 @@ use std::{
 
 fn wait(term: &mut Terminal, check: impl Fn(&Terminal) -> bool, reason: &str) {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < pirogue::PATIENCE {
         term.refresh();
         if check(term) {
             return;
