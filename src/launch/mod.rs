@@ -27,6 +27,10 @@ use wire::Request;
 
 const MAX: usize = 32 * 1024;
 const WAIT: Duration = Duration::from_secs(3);
+/// Tests that do not exercise expiry wait this long instead, so a stalled
+/// runner delays them but never turns the pause into a protocol failure.
+#[cfg(test)]
+const PATIENT: Duration = Duration::from_secs(60);
 const ROOT: ViewportId = ViewportId::ROOT;
 
 pub enum Route {
@@ -92,7 +96,7 @@ pub fn route(opts: &Options) -> io::Result<Route> {
         }
         if let Ok((socket, pid)) = connect(&ticket) {
             peer::verify(&socket, Some(pid))?;
-            return forward(socket, opts).map(|()| Route::Sent);
+            return forward(socket, opts, WAIT).map(|()| Route::Sent);
         }
         if start.elapsed() > WAIT {
             return Err(io::Error::other(
@@ -240,14 +244,14 @@ fn receive(mut s: &Stream, data: &mut [u8], deadline: Instant) -> io::Result<()>
     })
 }
 
-fn forward(socket: Stream, opts: &Options) -> io::Result<()> {
+fn forward(socket: Stream, opts: &Options, wait: Duration) -> io::Result<()> {
     let data = serde_json::to_vec(&Request::capture(opts))?;
     if data.len() > MAX {
         return Err(io::Error::other(
             "Launch request too long. Use --standalone.",
         ));
     }
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + wait;
     send(&socket, &(data.len() as u32).to_le_bytes(), deadline)
         .map_err(|e| io::Error::other(format!("Cannot send launch header ({e})")))?;
     send(&socket, &data, deadline)
@@ -277,7 +281,7 @@ impl Host {
                         Ok(socket) => {
                             // A rejected client must not stop the listener or
                             // write untrusted launch data into application logs.
-                            let _ = accept(socket, &ctx, &tx);
+                            let _ = accept(socket, &ctx, &tx, WAIT);
                         }
                         Err(e)
                             if matches!(
@@ -304,9 +308,9 @@ impl Inbox {
     }
 }
 
-fn accept(socket: Stream, ctx: &Context, tx: &Sender<Incoming>) -> io::Result<()> {
+fn accept(socket: Stream, ctx: &Context, tx: &Sender<Incoming>, wait: Duration) -> io::Result<()> {
     peer::verify(&socket, None)?;
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + wait;
     let mut header = [0; 4];
     receive(&socket, &mut header, deadline)?;
     let n = u32::from_le_bytes(header) as usize;
@@ -336,9 +340,9 @@ fn accept(socket: Stream, ctx: &Context, tx: &Sender<Incoming>) -> io::Result<()
 
 #[test]
 fn protocol_rejects_partial_reads_and_expired_requests() {
-    assert!(transfer(Instant::now() + WAIT, 4, |i| Ok(usize::from(i == 0))).is_err());
+    assert!(transfer(Instant::now() + PATIENT, 4, |i| Ok(usize::from(i == 0))).is_err());
     assert!(transfer(Instant::now(), 4, |_| Ok(4)).is_err());
-    assert!(transfer(Instant::now() + WAIT, 4, |_| Ok(1)).is_ok());
+    assert!(transfer(Instant::now() + PATIENT, 4, |_| Ok(1)).is_ok());
 }
 
 #[test]
@@ -362,10 +366,13 @@ fn local_launch_authenticates_both_peers_and_waits_for_the_ui() {
         let mut opts = Options::at(temp.path().to_path_buf());
         opts.title = Some("Compile".into());
         opts.launch.new_window = !allowed;
+        // With the real deadlines a sender stalled past three seconds gives up
+        // and finishes early. Neither side may give up here, so the sender can
+        // finish only after the answer below.
         thread::scope(|s| {
-            let host = s.spawn(move || accept(server, &Context::default(), &tx));
-            let sender = s.spawn(move || forward(client, &opts));
-            let (request, _, answer) = rx.recv_timeout(WAIT).unwrap().take().unwrap();
+            let host = s.spawn(move || accept(server, &Context::default(), &tx, PATIENT));
+            let sender = s.spawn(move || forward(client, &opts, PATIENT));
+            let (request, _, answer) = rx.recv_timeout(PATIENT).unwrap().take().unwrap();
             assert_eq!(request.title.as_deref(), Some("Compile"));
             assert_eq!(request.launch.new_window, !allowed);
             assert_eq!(request.root, temp.path());

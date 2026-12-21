@@ -118,25 +118,29 @@ mod tests {
 
     #[test]
     fn a_worker_that_checks_the_token_reports_cancellation() {
+        use std::time::{Duration, Instant};
         let job = Job::start("test", |ctl| -> io::Result<()> {
             loop {
                 ctl.check()?;
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
         });
         job.control.cancel();
         let mut slot = Some(job);
-        let mut reported = None;
-        for _ in 0..1000 {
+        // The deadline only ends a run whose worker never reports. A loaded
+        // machine delays the report without ever coming near it.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let reported = loop {
             if let Some(result) = Job::poll(&mut slot) {
-                reported = Some(result);
-                break;
+                break result;
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let err = reported
-            .expect("the worker did not report back")
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert!(
+                Instant::now() < deadline,
+                "the cancelled worker did not report within 60 s"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(slot.is_none(), "poll must take the reported job");
+        assert_eq!(reported.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
 }
