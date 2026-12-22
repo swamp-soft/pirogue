@@ -102,24 +102,62 @@ fn due(first: &MSG) -> Vec<MSG> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, collections::HashMap, sync::Once};
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        sync::{
+            Once,
+            atomic::{AtomicU32, Ordering},
+        },
+    };
     use windows::{
         Win32::{
-            Foundation::{COLORREF, LPARAM, LRESULT, WPARAM},
+            Foundation::{GENERIC_ALL, LPARAM, LRESULT, WPARAM},
             Graphics::Gdi::{GetUpdateRect, InvalidateRect},
+            System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK, SetThreadDesktop},
             UI::{
                 Input::Ime::ImmDisableIME,
                 WindowsAndMessaging::{
-                    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, LWA_ALPHA,
+                    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible,
                     PostThreadMessageW, RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-                    SWP_SHOWWINDOW, SendNotifyMessageW, SetLayeredWindowAttributes, SetWindowPos,
-                    WM_APP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-                    WS_POPUP,
+                    SWP_SHOWWINDOW, SendNotifyMessageW, SetWindowPos, WINDOW_EX_STYLE, WM_APP,
+                    WNDCLASSW, WS_POPUP,
                 },
             },
         },
-        core::w,
+        core::{HSTRING, w},
     };
+
+    /// Runs `test` on a thread with a desktop of its own, which is never on screen. Windows
+    /// there are visible and draw as usual. No other program has any on it, so none can cover
+    /// them, close beside them or make them draw again.
+    fn apart(test: fn()) {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = HSTRING::from(format!("PirogueTurns-{}-{count}", std::process::id()));
+        // SAFETY: the name is a string that outlives the call. The rest is optional.
+        let desktop =
+            unsafe { CreateDesktopW(&name, None, None, Default::default(), GENERIC_ALL.0, None) }
+                .unwrap();
+        let handle = desktop.0 as isize;
+        let result = std::thread::spawn(move || {
+            // SAFETY: the desktop stays open until this thread has ended, and the thread has no
+            // window yet. Zero means this thread. It reads no text, and the text services could
+            // otherwise open windows of their own here.
+            unsafe {
+                SetThreadDesktop(HDESK(handle as *mut _)).unwrap();
+                ImmDisableIME(0).unwrap();
+            }
+            test();
+        })
+        .join();
+        // SAFETY: this closes the handle opened above once. The thread that used it has ended.
+        let closed = unsafe { CloseDesktop(desktop) };
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        closed.unwrap();
+    }
 
     #[derive(Default)]
     struct Seen {
@@ -132,13 +170,6 @@ mod tests {
 
     thread_local! {
         static SEEN: RefCell<HashMap<isize, Seen>> = RefCell::default();
-        /// Windows may otherwise load its text services, which run threads and
-        /// windows of their own in this process. It listens only before the
-        /// thread has a window.
-        static NO_TEXT_SERVICES: () = {
-            // SAFETY: zero means this thread, which reads no text.
-            unsafe { ImmDisableIME(0) }.unwrap();
-        };
     }
 
     unsafe extern "system" fn procedure(
@@ -167,10 +198,9 @@ mod tests {
     struct Window(HWND);
 
     impl Window {
-        /// Opens a window that is due to draw. It has no size, so it never
-        /// shows and only `RedrawWindow` can make it due.
+        /// Opens a window that is due to draw. It has no size, so only
+        /// `RedrawWindow` can make it due.
         fn open(again: usize) -> Self {
-            NO_TEXT_SERVICES.with(|()| ());
             static CLASS: Once = Once::new();
             CLASS.call_once(|| {
                 let class = WNDCLASSW {
@@ -185,7 +215,7 @@ mod tests {
             // owns the window until it is dropped.
             let window = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                    WINDOW_EX_STYLE::default(),
                     w!("PirogueTurns"),
                     w!(""),
                     WS_POPUP,
@@ -201,11 +231,7 @@ mod tests {
             }
             .unwrap();
             let window = Self(window);
-            // SAFETY: this thread owns the window, which nobody can see or click.
-            unsafe { SetLayeredWindowAttributes(window.0, COLORREF(0), 0, LWA_ALPHA) }.unwrap();
-            // Hidden windows never draw. `WS_VISIBLE` would also activate the
-            // window and put it next to a window of another program. If that one
-            // closed meanwhile, Windows would leave this one hidden.
+            // Hidden windows never draw.
             window.show(0);
             SEEN.with_borrow_mut(|all| all.entry(window.0.0 as isize).or_default().again = again);
             // SAFETY: this only marks a window of this thread as due.
@@ -252,25 +278,33 @@ mod tests {
         }
     }
 
-    /// Takes one paint from the queue, as winit does, and returns whether any
-    /// was due.
-    fn pump(turns: &mut Turns) -> bool {
+    /// Takes one paint from the queue, as winit does.
+    fn next() -> Option<MSG> {
         let mut message = MSG::default();
-        // SAFETY: `message` is writable, and only a paint of this thread's
-        // windows is taken and passed on.
-        unsafe {
-            if !PeekMessageW(&mut message, None, WM_PAINT, WM_PAINT, PM_REMOVE).as_bool() {
-                return false;
-            }
-            if !turns.give(&message) {
-                DispatchMessageW(&message);
-            }
+        // SAFETY: `message` is writable, and only a paint of this thread is taken.
+        unsafe { PeekMessageW(&mut message, None, WM_PAINT, WM_PAINT, PM_REMOVE) }
+            .as_bool()
+            .then_some(message)
+    }
+
+    /// Passes one paint on, as winit does, and returns whether any was due.
+    fn pump(turns: &mut Turns) -> bool {
+        let Some(message) = next() else {
+            return false;
+        };
+        if !turns.give(&message) {
+            // SAFETY: the message came from this thread's queue.
+            unsafe { DispatchMessageW(&message) };
         }
         true
     }
 
     #[test]
     fn busy_windows_take_turns() {
+        apart(busy_windows);
+    }
+
+    fn busy_windows() {
         let mut turns = Turns::default();
         let _quiet = Window::open(0);
         let [gone, left, right] = [usize::MAX; 3].map(Window::open);
@@ -295,6 +329,10 @@ mod tests {
 
     #[test]
     fn a_turn_is_only_taken_by_a_window_that_needs_it() {
+        apart(needed_turns);
+    }
+
+    fn needed_turns() {
         let mut turns = Turns::default();
         let (once, twice) = (Window::open(0), Window::open(1));
         for _ in 0..3 {
@@ -306,6 +344,10 @@ mod tests {
 
     #[test]
     fn an_uncovered_window_draws_once_and_then_leaves_the_others_their_turns() {
+        apart(uncovered_window);
+    }
+
+    fn uncovered_window() {
         // Try it below, between and above the busy windows.
         for place in 0..3 {
             let mut turns = Turns::default();
@@ -323,8 +365,12 @@ mod tests {
 
     #[test]
     fn a_paint_without_a_window_takes_no_turn() {
+        apart(paint_without_a_window);
+    }
+
+    fn paint_without_a_window() {
         let mut turns = Turns::default();
-        let window = Window::open(0);
+        let windows = [0, 0].map(Window::open);
         let post = || {
             // SAFETY: the message has no pointers and goes to this thread.
             unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_PAINT, WPARAM(0), LPARAM(0)) }
@@ -333,20 +379,27 @@ mod tests {
         // Posted messages come before paints, so the first look finds this one.
         post();
         assert!(pump(&mut turns));
-        assert_eq!((window.paints(), turns.drew.len()), (0, 0));
-        // The next look finds the window and its search finds another.
-        let first = MSG {
-            hwnd: window.0,
-            message: WM_PAINT,
-            ..Default::default()
-        };
+        assert_eq!(windows.each_ref().map(Window::paints), [0, 0]);
+        assert!(turns.drew.is_empty());
+        // The next look finds a window. The search behind it meets another one of these, and
+        // still finds the second window.
+        let first = next().unwrap();
         post();
-        assert_eq!(due(&first).len(), 1);
+        let mut found: Vec<_> = due(&first).iter().map(|m| m.hwnd).collect();
+        found.sort_by_key(|w| w.0);
+        let mut all = windows.each_ref().map(|w| w.0);
+        all.sort_by_key(|w| w.0);
+        assert_eq!(found, all);
     }
 
     #[test]
     fn a_message_from_another_thread_hides_no_window() {
-        let windows = [0, 0].map(Window::open);
+        apart(message_from_another_thread);
+    }
+
+    fn message_from_another_thread() {
+        let windows = [0, 0, 0].map(Window::open);
+        let first = next().unwrap();
         let handle = windows[0].0.0 as isize;
         std::thread::spawn(move || {
             // SAFETY: the message has no pointers. The window outlives this
@@ -356,9 +409,9 @@ mod tests {
         })
         .join()
         .unwrap();
-        // One posted to the thread stands for the first paint, so that the
-        // search is the first to look.
-        assert_eq!(due(&MSG::default()).len(), 3);
+        // The search is the first to look after that.
+        assert_eq!(windows[0].sent(), 0);
+        assert_eq!(due(&first).len(), 3);
         assert_eq!(windows[0].sent(), 1);
     }
 }

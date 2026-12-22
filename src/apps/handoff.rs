@@ -717,6 +717,14 @@ mod tests {
             ] {
                 assert!(native(Path::new(refused)).is_err(), "{refused}");
             }
+            // Refused by its name alone, before anything looks for it.
+            for missing in [
+                r"\\.\pipe\pirogue-no-such-pipe",
+                r"C:\pirogue-no-such-folder\NUL",
+            ] {
+                let err = run(Handoff::Reveal, Path::new(missing)).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{missing}: {err}");
+            }
             // The shell gets backslashes, whatever the user typed for the root
             // that a name from the list is joined to.
             for (given, plain) in [

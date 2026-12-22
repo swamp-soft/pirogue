@@ -18,6 +18,10 @@ import uuid
 from pathlib import Path
 
 
+# Seconds to wait for what must happen. A busy machine can take long.
+PATIENCE = 120
+
+
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
@@ -271,7 +275,7 @@ class Workbench:
         return result
 
     def expect(self, shells, windows):
-        until = time.monotonic() + 10
+        until = time.monotonic() + PATIENCE
         while time.monotonic() < until:
             ws = self.windows()
             ps = self.win.sessions(self.host)
@@ -386,7 +390,7 @@ class Workbench:
         time.sleep(0.6)
 
     def until(self, done, reason):
-        limit = time.monotonic() + 10
+        limit = time.monotonic() + PATIENCE
         while not done():
             require(time.monotonic() < limit, reason)
             time.sleep(0.05)

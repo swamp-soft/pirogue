@@ -61,7 +61,7 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.101.0", features = ["Win32_UI_Input_Ime"] }
+windows = { version = "0.101.0", features = ["Win32_System_StationsAndDesktops", "Win32_UI_Input_Ime"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
