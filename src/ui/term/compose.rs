@@ -53,6 +53,16 @@ pub(super) struct Composer {
 }
 
 impl Composer {
+    /// A closed composer holding a draft carried over by a restart.
+    #[cfg(windows)]
+    pub(super) fn draft(text: String) -> Self {
+        Self {
+            // The previous Pirogue held no more than the editor's limit.
+            text: text.chars().take(LIMIT).collect(),
+            ..Self::default()
+        }
+    }
+
     /// Open the editor. Text taken from the terminal selection joins the
     /// draft on a new line, so an unsent draft is never replaced. Returns
     /// whether the selection joined the draft.

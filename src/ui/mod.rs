@@ -9,12 +9,16 @@ mod find;
 mod icon;
 mod monitor;
 mod palette;
+#[cfg(windows)]
+pub(crate) mod restart;
 pub(crate) use monitor::Monitor;
 pub(crate) mod saved;
 pub(crate) mod shortcuts;
 mod storage;
 pub mod style;
 mod term;
+#[cfg(windows)]
+pub(crate) mod turns;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod widgets;
@@ -81,11 +85,19 @@ enum Intent {
     Theme(Theme),
     /// Show colours apps choose themselves in the theme's colours, or not.
     TerminalColors(bool),
+    #[cfg(windows)]
+    Overlay(Overlay),
+    /// Restart this executable, or the build at this path, keeping every session.
+    #[cfg(windows)]
+    Restart(Option<PathBuf>),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Overlay {
     Theme,
     Commands,
+    /// Ask for another build to restart into.
+    #[cfg(windows)]
+    Build,
 }
 
 pub struct Workbench {
@@ -111,6 +123,15 @@ pub struct Workbench {
     geometry: saved::Geometry,
     /// The Files folder saved last time, kept when this window never shows Files.
     saved_files: Option<PathBuf>,
+    /// A restart the desktop should begin after this frame.
+    #[cfg(windows)]
+    restart: Option<restart::Target>,
+    /// QA: restart once this file appears.
+    #[cfg(windows)]
+    qa_restart: Option<PathBuf>,
+    /// QA: with `qa_restart`, the new Pirogue writes `--qa-shot` instead.
+    #[cfg(windows)]
+    qa_after: Option<PathBuf>,
 }
 
 impl Workbench {
@@ -124,8 +145,22 @@ impl Workbench {
         Self::window(ctx, opts, ctx.viewport_id())
     }
     fn window(ctx: &egui::Context, opts: crate::Options, window: egui::ViewportId) -> Self {
+        #[cfg(windows)]
+        let (shot, qa_after) = if opts.qa_restart.is_some() {
+            (None, opts.shot)
+        } else {
+            (opts.shot, None)
+        };
+        #[cfg(not(windows))]
+        let shot = opts.shot;
         let mut app = Self {
             close_permitted: false,
+            #[cfg(windows)]
+            restart: None,
+            #[cfg(windows)]
+            qa_restart: opts.qa_restart,
+            #[cfg(windows)]
+            qa_after,
             logo: logo_texture(ctx, opts.theme),
             logo_theme: opts.theme,
             page: opts.page,
@@ -147,7 +182,7 @@ impl Workbench {
             root: opts.root,
             pending_file: opts.file,
             overlay: opts.qa_overlay.map(palette::Palette::new),
-            capture: opts.shot.map(Capture::new),
+            capture: shot.map(Capture::new),
         };
         app.terminals.set_board(opts.lane_key, opts.workspace);
         if let Some(saved) = &opts.saved {
@@ -222,6 +257,12 @@ impl Workbench {
                 theme.apply(ctx);
             }
             Intent::TerminalColors(on) => self.terminals.themed = on,
+            #[cfg(windows)]
+            Intent::Overlay(mode) => self.overlay = Some(palette::Palette::new(mode)),
+            #[cfg(windows)]
+            Intent::Restart(build) => {
+                self.restart = Some(build.map_or(restart::Target::This, restart::Target::Build));
+            }
             Intent::Browse(path) => {
                 self.root = path;
                 self.browser.open(&self.root);
@@ -579,6 +620,22 @@ impl Workbench {
         s.set("storage.mode", mode);
         s
     }
+    /// Work that a closing window would interrupt.
+    fn busy(&self) -> bool {
+        self.storage.busy() || self.browser.busy() || self.terminals.committing()
+    }
+    /// Whether this window can close without asking or waiting for anything.
+    fn idle(&self) -> bool {
+        !self.busy() && !self.terminals.live() && !self.terminals.closing()
+    }
+    /// Allow a request to close this window, or keep it open and ask about what still runs in it.
+    fn answer_close(&mut self, ctx: &egui::Context) {
+        let busy = self.busy();
+        self.terminals
+            .guard_window(ctx, busy, self.capture.is_some());
+        self.close_permitted =
+            ctx.input(|i| i.viewport().close_requested()) && !busy && !self.terminals.closing();
+    }
     fn paint(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = &ui.ctx().clone();
         self.geometry.track(ctx);
@@ -591,6 +648,15 @@ impl Workbench {
         {
             self.accept(ctx, Intent::Open(path, None));
         }
+        #[cfg(windows)]
+        if let Some(path) = &self.qa_restart {
+            if path.exists() {
+                self.qa_restart = None;
+                self.restart = Some(restart::Target::This);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         self.apps.poll(ctx);
         self.browser.poll(ctx);
         self.find.poll(ctx);
@@ -599,14 +665,11 @@ impl Workbench {
         if self.terminals.poll_lanes(ctx, self.page) {
             self.page = Page::Terminal;
         }
-        let busy = self.storage.busy() || self.browser.busy() || self.terminals.committing();
-        self.terminals
-            .guard_window(ctx, busy, self.capture.is_some());
-        let closing = self.terminals.closing();
-        self.close_permitted = ctx.input(|i| i.viewport().close_requested()) && !busy && !closing;
+        self.answer_close(ctx);
         if self.close_permitted {
             return;
         }
+        let closing = self.terminals.closing();
         if closing {
             self.overlay = None;
         }
@@ -736,7 +799,7 @@ impl Workbench {
             );
             ctx.request_repaint();
         }
-        self.terminals.confirm_close(ctx, p, busy);
+        self.terminals.confirm_close(ctx, p, self.busy());
         if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
             self.page = Page::Terminal;
         }
@@ -1010,6 +1073,8 @@ mod header_tests {
             qa_overlay: None,
             qa_close: false,
             qa_compose: false,
+            #[cfg(windows)]
+            qa_restart: None,
             size: [900., 540.],
             native_frame: false,
             osc52: true,

@@ -19,7 +19,7 @@ cfb = "0.17"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 crossbeam-channel = "0.5"
 time = { version = "0.3", features = ["local-offset", "formatting", "macros", "parsing"] }
-alacritty_terminal = { version = "0.26.0", default-features = false }
+alacritty_terminal = { version = "0.26.0", default-features = false, features = ["serde"] }
 eframe = { version = "=0.38.1", default-features = false, features = ["clipboard", "glow", "default_fonts", "experimental", "wayland", "x11"] }
 getrandom = "0.4"
 glam = "0.34"
@@ -35,6 +35,8 @@ regex-syntax = "0.8"
 rustyline = { version = "19", default-features = false, features = ["custom-bindings"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Restart handoff snapshots. A compact serde format with a stable, published wire spec.
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 tempfile = "3.27"
 unicode-normalization = "0.1.26"
 unicode-width = "0.2"
@@ -42,6 +44,10 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5.0"
+# Same version as alacritty_terminal's event loop, whose API it implements.
+polling = "=3.12.0"
+# Only to reach the message hook of the event loop that eframe builds.
+winit = { version = "0.30.13", default-features = false }
 raw-window-handle = "0.6.2"
 windows-core = "0.101.0"
 windows = { version = "0.101.0", features = [
@@ -49,10 +55,13 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_Security_Authorization", "Win32_Storage_Packaging_Appx",
     "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_System_IO", "Win32_System_Registry", "Win32_System_EventLog", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Wdk_System_Threading",
-    "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_System_Console",
+    "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_System_Console", "Win32_System_Memory",
     "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange",
     "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_StationsAndDesktops", "Win32_UI_Input_Ime"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }

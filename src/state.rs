@@ -22,10 +22,6 @@ use std::{
 /// lock on a non-inheritable handle already has both properties.
 #[derive(Debug)]
 pub struct Locked {
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "held only so the lock lasts until it is dropped")
-    )]
     file: Option<File>,
     #[cfg(unix)]
     key: Key,
@@ -148,6 +144,21 @@ pub fn lock(path: &Path) -> io::Result<Option<Locked>> {
         Ok(()) => Ok(Some(Locked { file: Some(file) })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+impl Locked {
+    /// The previous Pirogue's lock file, duplicated into this process on a restart, once this
+    /// process holds its lock. Windows releases a lock when the process that took it exits, so
+    /// the new Pirogue queues a blocking lock on this file (see `launch::Takeover`).
+    pub fn inherited(file: File) -> Self {
+        Self { file: Some(file) }
+    }
+    /// The open lock file, for the next Pirogue to inherit on a restart.
+    pub fn handle(&self) -> Option<std::os::windows::io::BorrowedHandle<'_>> {
+        use std::os::windows::io::AsHandle;
+        self.file.as_ref().map(File::as_handle)
     }
 }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Restart without closing tabs.** On Windows, **Restart Pirogue** in the command palette starts a fresh Pirogue, hands it every live terminal and closes the old one. Programs keep running with their screen, scrollback, splits and lanes, and windows return to their places and pages. **Another build…** runs a different build the same way. If the new process cannot take over, nothing moves.
 - **Copying reaches the system clipboard again.** Since the egui 0.38 update, copies from terminals, Files and text fields stayed inside Pirogue. A selection also survives agent interfaces that redraw the screen, and Ctrl+C copies what you last saw highlighted instead of interrupting. On Windows the clipboard is written off the UI thread with retries, and the status bar reports the copy or names the program holding the clipboard.
 - **Copy and paste keys in terminals.** Holding Ctrl+C a little too long copies and no longer goes on to interrupt the program. On Windows, programs now receive Shift+Delete and Ctrl+Shift+Delete, and a screenshot pastes as soon as you press the key in every window, not only the first.
 - **Open and show files.** Files can open in their default app, with **Open with…** on Windows, or be shown in Explorer, Finder or the containing folder. Programs, scripts and other types known to run code are refused.
@@ -10,6 +11,10 @@
 - **Word editing in Piro.** Ctrl+Backspace and Ctrl+Delete delete a whole word at the Piro prompt, as Ctrl+W and Alt+Backspace do. In a Pirogue tab on Windows, Ctrl+H sends the same key as Ctrl+Backspace and deletes a word too. On macOS and Linux most terminals send Ctrl+Backspace as a plain backspace.
 - On Windows, `piro lane notify` and saving lanes, folder shortcuts or desktop preferences no longer fail with "Access is denied" while another Pirogue window reads the same file.
 - On Windows, a program left over from an earlier process with the same ID is no longer taken for a tab's program. It could keep an image paste from reaching an agent, name the wrong program when you close a tab, or resolve file links in the wrong folder.
+- On Windows, windows behind another one keep updating while the front one is busy, for example with a program's output. They could stand still until it stopped.
+- Closing a window that is minimized or behind another one, for example from the taskbar, brings it forward to ask about the programs still running in it. A minimized one could end them all without asking.
+- With displays at different scales, a window reopens on the display it was closed on, and a tab dropped outside every window opens where you dropped it. They could end up somewhere else, even on another display.
+- A tab dropped on a window you have just moved lands in it. It could open a window of its own instead. One dropped where a minimized window used to be no longer disappears into that window.
 
 ## 0.3.1 · Tab and Enter
 

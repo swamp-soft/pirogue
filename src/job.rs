@@ -4,8 +4,9 @@ use std::io;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-    mpsc::{self, Receiver, TryRecvError},
+    mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
 };
+use std::time::Duration;
 
 #[derive(Default)]
 struct Progress {
@@ -86,10 +87,23 @@ impl<T: Send + 'static> Job<T> {
         let result = match self.reply.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(io::Error::other("Worker ended unexpectedly")),
+            Err(TryRecvError::Disconnected) => Err(ended()),
         };
         Some(result)
     }
+
+    /// Like `try_result`, but give a job in flight up to `limit` to complete.
+    pub fn wait(&mut self, limit: Duration) -> Option<io::Result<T>> {
+        match self.reply.recv_timeout(limit) {
+            Ok(r) => Some(r),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(ended())),
+        }
+    }
+}
+
+fn ended() -> io::Error {
+    io::Error::other("Worker ended unexpectedly")
 }
 
 impl<T> Drop for Job<T> {

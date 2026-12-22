@@ -22,6 +22,19 @@ pub(super) struct Notice {
     at: Instant,
 }
 
+impl Live {
+    /// The live run this tab holds, for a restart handoff.
+    #[cfg(windows)]
+    pub(in crate::ui::term) fn run(&self) -> Option<&str> {
+        self.lease.as_ref().map(Lease::run)
+    }
+    /// Re-attach the run after the previous Pirogue released it.
+    #[cfg(windows)]
+    pub(in crate::ui::term) fn resume(&mut self, lease: Lease) {
+        self.lease = Some(lease);
+    }
+}
+
 impl Tab {
     pub(in crate::ui::term) fn exit_label(&self) -> String {
         let result = match self.term.outcome() {
@@ -164,6 +177,54 @@ impl Tabs {
                         .notify(t, &format!("Over budget  ·  {names}"), true);
                 }
                 t.live.over = over;
+            }
+        }
+    }
+
+    /// Attach the lane runs taken back after a restart whose sessions are in
+    /// this window, and return the rest. A run whose program ended meanwhile
+    /// ends at once rather than staying live.
+    #[cfg(windows)]
+    pub(in crate::ui) fn attach_runs(
+        &mut self,
+        resumed: crate::ui::term::handoff::Resumed,
+    ) -> crate::ui::term::handoff::Resumed {
+        let mut rest = Vec::new();
+        for (session, result) in resumed {
+            let Some(t) = self.tabs.iter_mut().find(|t| t.term.session() == session) else {
+                rest.push((session, result));
+                continue;
+            };
+            match result {
+                Err(e) => t.error = Some(pirogue::files::clean(&e.to_string())),
+                Ok(lease) if !t.live.ended => t.live.resume(lease),
+                Ok(lease) => {
+                    let (phase, code) = t.end_state();
+                    self.board.finish(lease, phase, code);
+                }
+            }
+        }
+        rest
+    }
+
+    /// End lane runs taken back after a restart whose tabs no longer exist.
+    #[cfg(windows)]
+    pub(in crate::ui) fn end_runs(&mut self, orphans: crate::ui::term::handoff::Resumed) {
+        for (_, result) in orphans {
+            if let Ok(lease) = result {
+                self.board.finish(lease, Phase::Closed, None);
+            }
+        }
+    }
+
+    /// Before a restart exits: close the runs of tabs whose program ended.
+    /// Moving tabs keep theirs open for the next Pirogue.
+    #[cfg(windows)]
+    pub(in crate::ui) fn end_exited(&mut self) {
+        for t in self.tabs.iter_mut().filter(|t| t.term.exited()) {
+            if let Some(lease) = t.live.lease.take() {
+                let (phase, code) = t.end_state();
+                let _ = lease.end(phase, code);
             }
         }
     }

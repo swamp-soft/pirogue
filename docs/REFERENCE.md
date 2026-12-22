@@ -149,7 +149,7 @@ anything; network paths, other URL schemes and links to files are ignored.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Shift+P | Search commands, themes and optional Hogwatch views |
+| Ctrl+Shift+P | Search commands, themes and optional Hogwatch views. On Windows it also offers [Restart Pirogue](SESSIONS.md#restart-without-closing-tabs) |
 | Ctrl+Shift+1 through 6 | Terminal, Files, Search, Storage, Apps, Lanes |
 | Ctrl+Shift+N | Open a window in the same workbench |
 | Ctrl+Shift+R | Name, color or move the active tab |
@@ -261,13 +261,14 @@ Press **Ctrl+Enter** (⌘Enter) or the **Insert** button to type the text into
 the program. Inserting never presses Enter, even while you hold the keys
 down. Review it there, then press Enter yourself.
 
-Esc closes the composer and keeps the draft for that tab. If the program
-ends first, the draft stays in the composer to copy, and nothing more can
-be inserted. Programs that turn on bracketed paste receive several lines
-as one paste. Others, such as the Piro prompt and Command Prompt, read
-each line break as Enter. The composer checks the program's current mode
-and warns before you insert several lines into those. The editor holds
-65,536 characters. Paste larger text into the terminal instead.
+Esc closes the composer and keeps the draft for that tab, and a restart
+carries it to the new Pirogue. If the program ends first, the draft stays
+in the composer to copy, and nothing more can be inserted. Programs that
+turn on bracketed paste receive several lines as one paste. Others, such
+as the Piro prompt and Command Prompt, read each line break as Enter. The
+composer checks the program's current mode and warns before you insert
+several lines into those. The editor holds 65,536 characters. Paste larger
+text into the terminal instead.
 
 ### Terminal text
 

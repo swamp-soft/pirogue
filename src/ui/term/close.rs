@@ -154,6 +154,11 @@ impl Tabs {
         }
     }
 
+    /// Whether closing the window would end a program.
+    pub fn live(&self) -> bool {
+        self.tabs.iter().any(|t| !t.term.exited())
+    }
+
     pub fn closing(&self) -> bool {
         self.closing.is_some()
     }
@@ -161,7 +166,9 @@ impl Tabs {
     pub fn guard_window(&mut self, ctx: &egui::Context, busy: bool, capture: bool) {
         // eframe delivers our Close command as an event on the next frame.
         // Do not leave an outstanding approval if that event is dropped.
-        let approved = self.approved_frame == Some(ctx.cumulative_frame_nr());
+        let frame = ctx.cumulative_frame_nr();
+        self.approved_frame = self.approved_frame.filter(|approved| *approved >= frame);
+        let approved = self.approved_frame == Some(frame);
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }

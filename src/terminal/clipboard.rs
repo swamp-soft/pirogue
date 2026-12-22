@@ -66,6 +66,22 @@ fn encode(image: &RgbaImage, dir: &Path) -> io::Result<NamedTempFile> {
     Ok(file)
 }
 
+/// Whether `path` is a screenshot this module stored: a plain file directly
+/// in the temporary folder, named as `encode` names it. A restart hands such
+/// files to the next Pirogue, which deletes them later, so nothing else may
+/// pass for one.
+pub fn is_screenshot(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let stem = name
+        .strip_prefix("piro-clip-")
+        .and_then(|rest| rest.strip_suffix(".png"));
+    stem.is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && path.parent() == Some(std::env::temp_dir().as_path())
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !crate::files::is_link(&m))
+}
+
 fn temporary(image: RgbaImage, dir: &Path) -> io::Result<Screenshot> {
     let file = encode(&image, dir)?;
     let bytes = file.as_file().metadata()?.len();
@@ -129,7 +145,8 @@ pub fn write_text(text: &str, control: &Control) -> io::Result<()> {
     platform::write_text(text, control)
 }
 
-/// Clipboard text for a program's read request that the user allowed. Run it off the UI thread.
+/// Clipboard text for a paste shortcut, or for a program's read request that the user allowed.
+/// Run it off the UI thread.
 pub fn read_text(ctl: &Control) -> io::Result<String> {
     ctl.check()?;
     let Content::Text(text) = platform::read(Request::new(Mode::Text), false)? else {

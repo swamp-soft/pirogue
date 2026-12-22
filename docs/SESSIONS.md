@@ -38,6 +38,21 @@ Use the **same installation and version** at the same privilege level in the sam
 
 **Keep important work alive.** Pirogue lists live terminals before disconnecting them. Choose **Keep open** if you are unsure. Terminal sessions cannot survive forced termination of their host. Use a separate job supervisor for work that must continue when you close the desktop.
 
+## Restart without closing tabs
+
+On Windows, open the command palette with **Ctrl+Shift+P** and choose **Restart Pirogue / keep sessions**. Pirogue starts a fresh copy of its program file, hands it every live terminal and then closes. The programs in your tabs keep running with the same process IDs. They do not see a disconnect, and output written during the handover appears in the new window.
+
+Each window returns at the same position and size with its tabs, names, colors, split, text size, lanes and unsent composer drafts, and on the same page with the same Files folder, sorts and views. Screen contents, scrollback and terminal modes come along, so a full-screen program such as an editor or an agent keeps its display. Each tab keeps its clipboard setting, so `--no-osc52` still applies. Tabs whose program already ended close instead of moving. A restart is refused while one of them holds an unsent draft, so copy the draft and close the tab first.
+
+To run a different build, choose **Restart Pirogue / another build…** and enter the full path of a folder that has `pirogue.exe` and `piro.exe` from the same build, for example a fresh `target\release`. Pirogue copies both into `%LOCALAPPDATA%\Pirogue\builds`, so the original folder stays free for the next build. It runs the copy and keeps the three most recent copies plus any build that is still in use.
+
+- Finish open work first. If a dialog, a paste review, the composer, a program's clipboard request, a tab move or a Files cleanup is open in any window, Pirogue cancels the restart and names what to finish.
+- If the new Pirogue fails to start or does not confirm within a minute, the restart is canceled and every session keeps running in the current windows. Until the current Pirogue has exited, the new one only shows the captured screens: it reads no output and sends no input, so nothing is lost if the current one resumes.
+- The new Pirogue starts the sessions only once the current one has closed. If that takes a while it says so, and if the old one stays stuck it names its process. Ending that process in Task Manager is safe, because the new Pirogue already holds every session.
+- The handover goes only to the process Pirogue started, over that process's own standard input and output. The launch socket never carries terminals. The new Pirogue takes over `pirogue` launches once the previous one has exited.
+- While you run a copied build, a `pirogue` command from your installed copy starts a separate workbench, as with any other installation. Restart into your installed folder to return. The copy keeps using the Hogwatch that the current Pirogue found.
+- A tab returns with its screen, scrollback, cursor, colors and modes. A program that draws its own screen redraws anything else, such as its scrolling region, on its next update.
+
 ## Paste a screenshot
 
 1. Copy a screenshot to the system clipboard. On Windows, press **Win+Shift+S** and select the region.

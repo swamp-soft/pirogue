@@ -1,7 +1,10 @@
 //! One in-app gesture. Coordinates move through desktop pixels so source
 //! and destination can use different display scales and negative origins.
-use super::{Context, Id, Page, Pos2, Windows, egui};
-use crate::ui::style::{mix, strong};
+use super::{Context, Id, Page, Pos2, Windows, egui, hidden};
+use crate::ui::{
+    saved::Spot,
+    style::{mix, strong},
+};
 #[cfg(test)]
 use egui::pos2;
 use egui::{Rect, Stroke, StrokeKind, vec2};
@@ -42,7 +45,7 @@ impl Bounds {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
-    New(Option<Pos2>),
+    New(Option<Spot>),
     Window(Id, usize),
 }
 
@@ -51,17 +54,21 @@ pub(super) struct Drag {
     tab: u64,
     target: Option<Target>,
 }
-impl Drag {
-    pub fn start(source: Id, tab: u64) -> Self {
-        Self {
+
+impl Windows {
+    /// Moving a window doesn't draw it again, so its last frame may have seen
+    /// it somewhere else. Draw every window now, and each one's bounds are
+    /// right by the time the tab gets there.
+    pub(super) fn start_drag(&mut self, ctx: &Context, source: Id, tab: u64) {
+        self.drag = Some(Drag {
             source,
             tab,
             target: None,
+        });
+        for w in &self.live {
+            ctx.request_repaint_of(w.id);
         }
     }
-}
-
-impl Windows {
     pub(super) fn drag_escape(&mut self, ctx: &Context) {
         if self.drag.is_some()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -72,7 +79,7 @@ impl Windows {
             }
         }
     }
-    fn destination(&self, from: usize, local: Pos2) -> Option<Target> {
+    pub(super) fn destination(&self, ctx: &Context, from: usize, local: Pos2) -> Option<Target> {
         let source = &self.live[from];
         let same = || {
             let strip = &source.app.terminals.movement;
@@ -89,10 +96,15 @@ impl Windows {
             .live
             .iter()
             .filter(|w| w.bounds.is_some_and(|b| b.pixels.contains(p)))
+            // A hidden window isn't drawn, so it keeps its last bounds.
+            .filter(|w| !hidden(ctx, w.id))
             .max_by_key(|w| w.front)
         else {
             let gap = origin.pixels.distance_to_pos(p) / origin.scale;
-            return (gap > 26.).then_some(Target::New(Some(p / origin.scale - vec2(90., 68.))));
+            return (gap > 26.).then_some(Target::New(Some(Spot {
+                corner: p / origin.scale - vec2(90., 68.),
+                scale: origin.scale,
+            })));
         };
         if w.id == source.id {
             return same();
@@ -123,7 +135,7 @@ impl Windows {
                     i.pointer.primary_released(),
                 )
             });
-            let target = pointer.and_then(|p| self.destination(index, p));
+            let target = pointer.and_then(|p| self.destination(ctx, index, p));
             if target != old || !down {
                 for t in [old, target].into_iter().flatten() {
                     if let Target::Window(w, _) = t {

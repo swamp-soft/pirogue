@@ -286,7 +286,47 @@ pub struct Lease {
     _guard: Locked,
 }
 
+impl Store {
+    /// Take over a live run from the Pirogue that handed this terminal over.
+    /// The run ID stays the same, so the agent's `PIROGUE_RUN` keeps working.
+    /// The previous owner releases the guard as it exits, so wait briefly.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resume(&self, key: &str, run: &str, wait: std::time::Duration) -> io::Result<Lease> {
+        let id = super::key(key)?;
+        let deadline = std::time::Instant::now() + wait;
+        let guard = loop {
+            if let Some(guard) = lock(&self.guard_path(&id))? {
+                break guard;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(invalid("The previous Pirogue still holds this lane"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let rows = self.read()?.entries;
+        let live = rows
+            .iter()
+            .find(|e| e.lane.key == id)
+            .is_some_and(|e| e.status.phase == Phase::Live && e.status.run == run);
+        if !live {
+            return Err(invalid("This lane run ended during the restart"));
+        }
+        Ok(Lease {
+            store: self.clone(),
+            key: id,
+            run: run.to_owned(),
+            _guard: guard,
+        })
+    }
+}
+
 impl Lease {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    pub fn run(&self) -> &str {
+        &self.run
+    }
     pub(crate) fn env(&self) -> [(&'static str, &str); 2] {
         [("PIROGUE_LANE", &self.key), ("PIROGUE_RUN", &self.run)]
     }
@@ -315,6 +355,30 @@ mod tests {
         let lane = Lane::new("test".into(), dir.path().to_owned());
         store.save(None, &lane).unwrap();
         (dir, store, lane)
+    }
+
+    #[test]
+    fn a_restarted_pirogue_takes_over_the_same_run() {
+        let (_dir, store, _lane) = fixture();
+        let first = store.list().unwrap().remove(0);
+        let lease = store.begin(&first).unwrap();
+        let (key, run) = (lease.key().to_owned(), lease.run().to_owned());
+        let wait = std::time::Duration::from_millis(60);
+        assert!(store.resume(&key, &run, wait).is_err(), "still held");
+        // The old Pirogue exits without recording an outcome.
+        drop(lease);
+        assert!(store.resume(&key, "another-run", wait).is_err());
+        let resumed = store.resume(&key, &run, wait).unwrap();
+        assert_eq!(resumed.run(), run);
+        assert_eq!(store.list().unwrap().remove(0).status.phase, Phase::Live);
+        store
+            .notify("test", &run, Signal::Waiting, Some(40))
+            .unwrap();
+        resumed.end(Phase::Exited, Some(0)).unwrap();
+        assert!(
+            store.resume(&key, &run, wait).is_err(),
+            "an ended run stays ended"
+        );
     }
 
     #[test]

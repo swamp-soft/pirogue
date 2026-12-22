@@ -76,6 +76,31 @@ fn storage_always_vetoes_close_and_expired_approval_never_applies() {
     assert_eq!(tabs.closing.unwrap().target, Target::Tab(1));
 }
 
+/// The window can stay open after its question was answered, for example when a restart began.
+#[test]
+fn an_approval_that_closed_nothing_does_not_keep_tabs_out() {
+    let ctx = Context::default();
+    let mut tabs = Tabs::new(&ctx, pirogue::terminal::Profile::Piro);
+    tabs.approved_frame = Some(ctx.cumulative_frame_nr() + 1);
+    // The frame that asked, the one the request belongs to, and the next one.
+    for free in [false, false, true] {
+        let _ = crate::ui::style::headless(&ctx, input(false, vec![]), |ui| {
+            tabs.guard_window(ui.ctx(), false, false)
+        });
+        assert_eq!(tabs.can_receive(1), free);
+    }
+}
+
+/// The window that takes the root's place goes by another count of frames, which can be far behind.
+#[test]
+fn an_approval_does_not_follow_the_tabs_to_another_window() {
+    let ctx = Context::default();
+    let mut tabs = Tabs::new(&ctx, pirogue::terminal::Profile::Piro);
+    tabs.approved_frame = Some(ctx.cumulative_frame_nr() + 1000);
+    tabs.reparent(ViewportId::ROOT);
+    assert!(tabs.can_receive(1));
+}
+
 #[test]
 fn names_arriving_cannot_move_buttons_at_minimum_size() {
     let ctx = Context::default();
@@ -145,6 +170,8 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
             qa_overlay: None,
             qa_close: false,
             qa_compose: false,
+            #[cfg(windows)]
+            qa_restart: None,
             size: [560., 420.],
             native_frame: false,
             osc52: true,

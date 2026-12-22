@@ -55,6 +55,11 @@ fn valid(value: &str) -> bool {
 }
 
 impl Saved {
+    /// Every stored key and value, for a restart to carry to the next Pirogue.
+    #[cfg(windows)]
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (*k, v.as_str()))
+    }
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0.get(key).map(String::as_str)
     }
@@ -67,6 +72,11 @@ impl Saved {
             "0" => Some(false),
             _ => None,
         }
+    }
+    /// A corner that these preferences belong to, with the scale it was measured at.
+    pub fn spot(&self, corner: egui::Pos2) -> Spot {
+        let scale = self.number("scale").filter(|&s| usable(s)).unwrap_or(1.);
+        Spot { corner, scale }
     }
     /// An absolute folder that still exists.
     pub fn folder(&self, key: &str) -> Option<PathBuf> {
@@ -180,6 +190,31 @@ impl Store {
     }
 }
 
+/// A window's top left corner, in points of the display it was measured on.
+///
+/// Except on macOS the system places windows in pixels, and every display can
+/// have its own scale. egui turns points into pixels with the scale a window
+/// has at that moment, so points from another display mean another place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub corner: egui::Pos2,
+    pub scale: f32,
+}
+
+fn usable(scale: f32) -> bool {
+    (0.25..=8.).contains(&scale)
+}
+
+impl Spot {
+    /// The same place, in points of a window that has this scale now.
+    pub fn at(self, scale: f32) -> egui::Pos2 {
+        if cfg!(target_os = "macos") || !usable(self.scale) || !usable(scale) {
+            return self.corner;
+        }
+        self.corner * (self.scale / scale)
+    }
+}
+
 /// Where and how large the window was when it last closed, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Geometry {
@@ -187,42 +222,69 @@ pub struct Geometry {
     pub size: egui::Vec2,
     pub maximized: bool,
     pub scale: f32,
+    /// Where the window should have opened, until a frame has seen where it did.
+    aim: Option<Spot>,
 }
 
 impl Geometry {
     /// The window as it opens. A window that opens maximized and stays that way
     /// never reports the size it restores to, so it starts from the one it was given.
-    pub fn opening(
-        size: [f32; 2],
-        position: Option<egui::Pos2>,
-        maximized: bool,
-        scale: f32,
-    ) -> Self {
+    pub fn opening(size: [f32; 2], spot: Option<Spot>, maximized: bool, scale: f32) -> Self {
         Self {
-            position,
+            position: spot.map(|s| s.corner),
             size: egui::vec2(size[0], size[1]),
             maximized,
-            scale,
+            scale: spot.map_or(scale, |s| s.scale),
+            aim: spot.filter(|_| !cfg!(target_os = "macos")),
         }
     }
     /// Track the window each frame. A minimized or full-screen window keeps
     /// its last normal size, and a maximized one keeps the size it restores to.
     pub fn track(&mut self, ctx: &egui::Context) {
-        ctx.input(|i| {
+        let missed = ctx.input(|i| {
             let v = i.viewport();
             if v.minimized == Some(true) || v.fullscreen == Some(true) {
-                return;
+                return None;
             }
-            self.maximized = v.maximized == Some(true);
-            if self.maximized {
-                return;
+            let maximized = v.maximized == Some(true);
+            // A window is created on whichever display the system likes, and
+            // its corner is converted with that display's scale. Only now is
+            // the scale known, so a corner meant for another one can be put
+            // right. Where this frame finds the window is not worth keeping.
+            if let Some(corner) = v.outer_rect.map(|r| r.min)
+                && let Some(aim) = self.aim.take()
+            {
+                let place = aim.at(i.pixels_per_point);
+                let off = if maximized {
+                    (i.pixels_per_point - aim.scale).abs() > 0.01
+                } else {
+                    corner.distance(place) > 2.
+                };
+                if off {
+                    return Some((place, maximized));
+                }
+            }
+            self.maximized = maximized;
+            if maximized {
+                return None;
             }
             if let Some(inner) = v.inner_rect.filter(|r| r.is_positive() && r.is_finite()) {
                 self.size = inner.size();
             }
             self.position = v.outer_rect.filter(|r| r.is_finite()).map(|r| r.min);
             self.scale = i.pixels_per_point;
+            None
         });
+        if let Some((place, maximized)) = missed {
+            // A maximized window fills the display that its normal place is on.
+            if maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place));
+            if maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
     }
     pub fn remember(&self, saved: &mut Saved) {
         if self.size.x >= 560. && self.size.y >= 420. {
@@ -262,20 +324,16 @@ fn window(saved: &Saved) -> Option<(Option<egui::Pos2>, egui::Vec2)> {
 
 /// Only restore a position whose title strip lies on a connected monitor.
 #[cfg(windows)]
-fn on_screen(position: egui::Pos2, size: egui::Vec2, scale: f32) -> bool {
+fn on_screen(spot: Spot, size: egui::Vec2) -> bool {
     use windows::Win32::{
         Foundation::RECT,
         Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect},
     };
-    if !(position.x.is_finite() && position.y.is_finite()) {
+    let position = spot.corner;
+    if !position.is_finite() {
         return false;
     }
-    let scale = if scale.is_finite() && (0.25..=8.).contains(&scale) {
-        scale
-    } else {
-        1.
-    };
-    let px = |v: f32| (v * scale).round() as i32;
+    let px = |v: f32| (v * spot.scale).round() as i32;
     let strip = RECT {
         left: px(position.x + 40.),
         top: px(position.y),
@@ -287,7 +345,7 @@ fn on_screen(position: egui::Pos2, size: egui::Vec2, scale: f32) -> bool {
 }
 
 #[cfg(not(windows))]
-fn on_screen(_: egui::Pos2, _: egui::Vec2, _: f32) -> bool {
+fn on_screen(_: Spot, _: egui::Vec2) -> bool {
     false
 }
 
@@ -324,8 +382,9 @@ fn restore(opts: &mut Options, saved: Saved) {
     if !opts.launch.explicit_size {
         if let Some((position, size)) = window(&saved) {
             opts.size = [size.x, size.y];
-            let scale = saved.number("scale").unwrap_or(1.);
-            opts.position = position.filter(|&p| on_screen(p, size, scale));
+            opts.position = position
+                .map(|corner| saved.spot(corner))
+                .filter(|&spot| on_screen(spot, size));
         }
         // Maximized stands on its own: a damaged or missing size never un-maximizes.
         opts.maximized = saved.flag("maximized").unwrap_or(false);
@@ -469,6 +528,90 @@ mod tests {
         assert!(opts.maximized);
     }
 
+    /// One frame of a window that the system reports like this.
+    #[cfg(not(target_os = "macos"))]
+    fn frame(
+        geometry: &mut Geometry,
+        corner: [f32; 2],
+        scale: f32,
+        maximized: bool,
+    ) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                native_pixels_per_point: Some(scale),
+                maximized: Some(maximized),
+                inner_rect: Some(egui::Rect::from_min_size(
+                    corner.into(),
+                    egui::vec2(900., 700.),
+                )),
+                outer_rect: Some(egui::Rect::from_min_size(
+                    corner.into(),
+                    egui::vec2(900., 700.),
+                )),
+                ..Default::default()
+            },
+        );
+        let mut out = crate::ui::style::headless(&ctx, input, |ui| geometry.track(ui.ctx()));
+        let mut commands = out
+            .viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands;
+        // egui sets the theme of every new window.
+        commands.retain(|c| !matches!(c, egui::ViewportCommand::SetTheme(_)));
+        commands
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_window_kept_on_a_display_with_another_scale_returns_to_it() {
+        use egui::ViewportCommand::{Maximized, OuterPosition};
+        // 2019 pixels across, on a 150% display to the right of a 100% one.
+        let spot = Spot {
+            corner: egui::pos2(1346., 100.),
+            scale: 1.5,
+        };
+        let there = egui::pos2(2019., 150.);
+        assert_eq!((spot.at(1.), spot.at(1.5)), (there, spot.corner));
+
+        // Created on the first display, the window first lands on that one.
+        let open = |maximized| Geometry::opening([900., 700.], Some(spot), maximized, 1.);
+        let mut normal = open(false);
+        let kept = |g: &Geometry| {
+            let mut saved = Saved::default();
+            g.remember(&mut saved);
+            (window(&saved).unwrap().0, saved.number("scale"))
+        };
+        let right = (Some(spot.corner), Some(1.5));
+        assert_eq!(kept(&normal), right);
+        assert_eq!(
+            frame(&mut normal, [1346., 100.], 1., false),
+            [OuterPosition(there)]
+        );
+        assert_eq!(kept(&normal), right, "the wrong place was remembered");
+        assert!(frame(&mut normal, [1346., 100.], 1.5, false).is_empty());
+        assert_eq!(kept(&normal), right);
+
+        // From then on the window is wherever the user puts it.
+        assert!(frame(&mut normal, [10., 20.], 1., false).is_empty());
+        assert_eq!(kept(&normal), (Some(egui::pos2(10., 20.)), Some(1.)));
+
+        let mut maximized = open(true);
+        assert_eq!(
+            frame(&mut maximized, [0., 0.], 1., true),
+            [Maximized(false), OuterPosition(there), Maximized(true)]
+        );
+        assert!(frame(&mut maximized, [1280., 0.], 1.5, true).is_empty());
+        assert_eq!(kept(&maximized), right);
+
+        // A window that opened where it should is left alone.
+        assert!(frame(&mut open(false), [1346., 100.], 1.5, false).is_empty());
+        assert!(frame(&mut open(true), [1280., 0.], 1.5, true).is_empty());
+    }
+
     #[test]
     fn captures_neither_restore_nor_save() {
         let tmp = tempfile::tempdir().unwrap();
@@ -498,7 +641,8 @@ mod tests {
     #[test]
     fn positions_off_every_monitor_are_not_restored() {
         let size = egui::vec2(900., 700.);
-        assert!(!on_screen(egui::pos2(-200_000., -200_000.), size, 1.));
-        assert!(!on_screen(egui::pos2(f32::NAN, 0.), size, 1.));
+        for corner in [egui::pos2(-200_000., -200_000.), egui::pos2(f32::NAN, 0.)] {
+            assert!(!on_screen(Spot { corner, scale: 1. }, size));
+        }
     }
 }

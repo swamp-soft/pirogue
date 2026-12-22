@@ -5,12 +5,12 @@
 mod launch;
 mod ui;
 
-use eframe::egui;
 use pirogue::terminal::Profile;
 use std::path::PathBuf;
 use ui::{Page, style::Theme};
 #[cfg(not(target_arch = "wasm32"))]
 use {
+    eframe::egui,
     pirogue::files::{home, invalid},
     std::io::{self, Write},
     std::process::ExitCode,
@@ -52,6 +52,8 @@ impl Options {
             qa_overlay: None,
             qa_close: false,
             qa_compose: false,
+            #[cfg(windows)]
+            qa_restart: None,
             size: [1360., 850.],
             position: None,
             maximized: false,
@@ -95,9 +97,12 @@ pub struct Options {
     qa_overlay: Option<ui::Overlay>,
     qa_close: bool,
     qa_compose: bool,
+    /// Restart once this file exists, for automated restart checks.
+    #[cfg(windows)]
+    qa_restart: Option<PathBuf>,
     size: [f32; 2],
-    /// A remembered position on a connected monitor, in points.
-    position: Option<egui::Pos2>,
+    /// Where the window opens. A remembered place is on a connected monitor.
+    position: Option<ui::saved::Spot>,
     maximized: bool,
     native_frame: bool,
     osc52: bool,
@@ -256,6 +261,8 @@ fn parse() -> io::Result<Options> {
                 match next()?.to_str() {
                     Some("commands") => options.qa_overlay = Some(ui::Overlay::Commands),
                     Some("themes") => options.qa_overlay = Some(ui::Overlay::Theme),
+                    #[cfg(windows)]
+                    Some("restart") => options.qa_overlay = Some(ui::Overlay::Build),
                     Some("close") => options.qa_close = true,
                     Some("tab") => options.qa_tab = true,
                     Some("compose") => options.qa_compose = true,
@@ -266,6 +273,8 @@ fn parse() -> io::Result<Options> {
                     }
                 }
             }
+            #[cfg(windows)]
+            "--qa-restart" => options.qa_restart = Some(std::path::absolute(next()?)?),
             "--native-frame" => options.native_frame = true,
             "--no-osc52" => {
                 options.osc52 = false;
@@ -411,6 +420,10 @@ fn start(worker: bool) -> io::Result<()> {
     if worker {
         return pirogue::preview::pdf_worker().map(|_| ());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--adopt") {
+        return adopt();
+    }
     if let Some(flag) = std::env::args_os().nth(1) {
         if flag == "--list-themes" || flag == "--export-theme" {
             return report(
@@ -459,21 +472,38 @@ fn start(worker: bool) -> io::Result<()> {
     };
     // Only a new desktop window restores and saves preferences.
     ui::saved::attach(&mut options, ui::saved::Store::local());
-    let title = options.window_title();
+    let viewport = viewport(&options).with_active(options.shot.is_none());
+    eframe::run_native(
+        "Pirogue",
+        native(viewport),
+        Box::new(move |cc| {
+            let inbox = host.map(|h| h.start(cc.egui_ctx.clone())).transpose()?;
+            Ok(Box::new(ui::Desktop::new(cc, options, inbox)))
+        }),
+    )
+    .map_err(|e| io::Error::other(e.to_string()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn viewport(options: &Options) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(title)
+        .with_title(options.window_title())
         .with_decorations(options.native_frame)
         .with_app_id("pirogue")
         .with_icon(ui::app_icon(options.theme))
         .with_inner_size(options.size)
         .with_min_inner_size([560., 420.])
-        .with_active(options.shot.is_none())
         .with_maximized(options.maximized)
         .with_drag_and_drop(true);
-    if let Some(position) = options.position {
-        viewport = viewport.with_position(position);
+    if let Some(spot) = options.position {
+        viewport = viewport.with_position(spot.corner);
     }
-    let native = eframe::NativeOptions {
+    viewport
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
@@ -482,17 +512,52 @@ fn start(worker: bool) -> io::Result<()> {
             vsync: true,
             ..Default::default()
         },
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(ui::turns::share)),
         ..Default::default()
+    }
+}
+
+/// The new process of a restart. It talks only to the Pirogue that started
+/// it, over its own stdin and stdout, and never routes or opens a default tab.
+#[cfg(windows)]
+fn adopt() -> io::Result<()> {
+    use ui::restart;
+    use windows::Win32::{
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+        System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
     };
-    eframe::run_native(
+    // SAFETY: standard handles are only queried, never closed.
+    let piped = unsafe {
+        [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE].into_iter().all(|s| {
+            GetStdHandle(s).is_ok_and(|h| !h.is_invalid() && GetFileType(h) == FILE_TYPE_PIPE)
+        })
+    };
+    if !piped {
+        return Err(invalid("--adopt is used only by Pirogue's own restart"));
+    }
+    let (manifest, source) = restart::receive_manifest()?;
+    // Until the old Pirogue hears Ready it may resume every session, so no
+    // failure here may close one: a panic leaves at once, without unwinding
+    // into the adopted terminals, and drops leave sessions open.
+    pirogue::terminal::pty::provisional(true);
+    std::panic::set_hook(Box::new(|_| {
+        restart::refuse("The new Pirogue stopped while starting.")
+    }));
+    let viewport = viewport(&manifest.windows[0].options()).with_active(true);
+    let result = eframe::run_native(
         "Pirogue",
-        native,
-        Box::new(move |cc| {
-            let inbox = host.map(|h| h.start(cc.egui_ctx.clone())).transpose()?;
-            Ok(Box::new(ui::Desktop::new(cc, options, inbox)))
-        }),
-    )
-    .map_err(|e| io::Error::other(e.to_string()))
+        native(viewport),
+        Box::new(move |cc| Ok(Box::new(ui::Desktop::arrive(cc, manifest, source)))),
+    );
+    match result {
+        // Closed before the old Pirogue exited: it may still resume.
+        Ok(()) if pirogue::terminal::pty::is_provisional() => {
+            restart::refuse("The new Pirogue closed while starting.")
+        }
+        Ok(()) => Ok(()),
+        Err(e) => restart::refuse(&pirogue::files::clean(&e.to_string())),
+    }
 }
 
 #[cfg(test)]

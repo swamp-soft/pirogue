@@ -27,8 +27,9 @@ pub(super) struct Pointer {
     /// selection. The terminal refreshes before the keys are handled, and a
     /// program can redraw the selection away in between.
     pub painted: bool,
-    /// Whether the last Ctrl+C copied. While it is held it repeats, with nothing selected.
-    copied: bool,
+    /// Whether the Ctrl+C now held interrupted the program. A held key repeats, also after its
+    /// first press copied, or went to a dialog or another tab. Only an interrupt repeats here.
+    interrupting: bool,
 }
 
 pub(super) struct Surface<'a> {
@@ -115,11 +116,12 @@ impl Tab {
                 }
                 if FROM_WINIT && self.clipboard.key.key(*key, *m, *pressed) {
                     self.request(ctx, Mode::MissingImage);
-                } else if *pressed {
+                } else if *pressed && !(paste && *repeat) {
+                    // A held paste key repeats, and its first press may still be reading.
                     self.clipboard.typing();
                     if !paste {
                         self.press(ctx, *key, *m, *repeat);
-                    } else if !repeat && !matches!(events.get(at + 1), Some(Event::Paste(_))) {
+                    } else if !matches!(events.get(at + 1), Some(Event::Paste(_))) {
                         // No text came with the key. Look for an image or say what is wrong.
                         self.request(ctx, Mode::Paste);
                     }
@@ -158,8 +160,17 @@ impl Tab {
                 }
             }
             Event::Paste(s) => {
-                self.clipboard.key.text();
+                self.clipboard.key.arrived();
                 self.paste(s)
+            }
+            // The clipboard holds an image and no text. A worker reads it, for the program that
+            // has the tab then. The event also comes for each repeat of a held key.
+            Event::PasteImage(_) if FROM_WINIT => {
+                let first = self.clipboard.key.arrived();
+                if first {
+                    self.clipboard.typing();
+                    self.request(ctx, Mode::MissingImage);
+                }
             }
             _ => (),
         }
@@ -183,11 +194,11 @@ impl Tab {
             }
             // On a Mac, Ctrl+C only interrupts.
             Key::C if m.ctrl && !m.alt && !ctx.os().is_mac() => {
-                if repeat && self.pointer.copied {
+                if repeat && !self.pointer.interrupting {
                     return;
                 }
-                self.pointer.copied = self.copy(ctx, self.pointer.painted);
-                if !self.pointer.copied {
+                self.pointer.interrupting = !self.copy(ctx, self.pointer.painted);
+                if self.pointer.interrupting {
                     self.type_keys(vec![3]);
                 }
             }

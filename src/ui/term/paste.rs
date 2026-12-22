@@ -23,6 +23,10 @@ pub(super) struct Flow {
     job: Option<Job<(Request, Paste)>>,
     // Dismissing the card must not break paths already typed at a prompt.
     files: Vec<TempPath>,
+    /// Screenshots handed over by the previous Pirogue, owned (and so later
+    /// deleted) only once it can no longer resume this tab.
+    #[cfg(windows)]
+    handed: Vec<std::path::PathBuf>,
     stored: u64,
     card: Option<Card>,
     open: bool,
@@ -111,9 +115,48 @@ struct Card {
 }
 
 impl Flow {
+    /// Whether a program's clipboard read waits for the user or is being answered.
+    #[cfg(windows)]
+    pub(super) fn reading(&self) -> bool {
+        self.read.is_some() || self.answering.is_some()
+    }
+    /// Paths of the screenshot files this tab owns.
+    #[cfg(windows)]
+    pub(super) fn file_paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|p| p.to_path_buf()).collect()
+    }
+    /// Remember files handed over by the previous Pirogue, without owning them.
+    #[cfg(windows)]
+    pub(super) fn hand_files(&mut self, files: Vec<std::path::PathBuf>) {
+        self.handed = files;
+    }
+    /// Own the handed-over files, once the previous Pirogue has exited.
+    #[cfg(windows)]
+    pub(super) fn own_handed(&mut self) {
+        for path in std::mem::take(&mut self.handed) {
+            if let Ok(file) = TempPath::try_from_path(path) {
+                self.stored += file.metadata().map_or(0, |m| m.len());
+                self.files.push(file);
+            }
+        }
+    }
     pub(super) fn cancel(&mut self) {
         self.job = None;
         self.key = Default::default();
+    }
+
+    /// Start a read that never ends, and return what stops it.
+    #[cfg(test)]
+    pub(super) fn wait_forever(&mut self) -> pirogue::job::Control {
+        let job = Job::start("paste", |ctl| {
+            while !ctl.stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(std::io::ErrorKind::Interrupted.into())
+        });
+        let control = job.control.clone();
+        self.job = Some(job);
+        control
     }
 
     pub(super) fn typing(&mut self) {

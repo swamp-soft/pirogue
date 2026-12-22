@@ -1,24 +1,51 @@
-//! Report clipboard shortcuts the same way on every system: the key press and, directly after
-//! it, the clipboard event it causes. Browsers already do. A text field acts on the event. A
-//! terminal acts on the key, because Ctrl+C interrupts a program and Ctrl+Insert does not.
+//! Report a clipboard shortcut as its key press and, directly after it, the clipboard event it
+//! causes. Browsers already do. A text field acts on the event. A terminal acts on the key,
+//! because Ctrl+C interrupts a program and Ctrl+Insert does not. Off Windows a paste stays the
+//! event alone, which is all a terminal needs for one.
 //!
 //! egui-winit reports one or the other. Its own shortcuts replace the press with the event. On
 //! Windows several keys share an event, and a paste that finds no text there, as after a
 //! screenshot, reports nothing at all.
 use eframe::egui::{Context, Event, Key, Modifiers, Plugin, RawInput};
-use pirogue::{job::Control, terminal::clipboard};
-use std::io;
+use pirogue::{
+    job::{Control, Job},
+    terminal::clipboard,
+};
+use std::{io, sync::Mutex, time::Duration};
 
 /// Whether egui-winit replaces the shortcuts with clipboard events. Off Windows an event names
 /// its key well enough to put the key back, and egui-winit can read a Wayland clipboard.
 pub const FROM_WINIT: bool = !cfg!(any(windows, target_arch = "wasm32"));
 
-pub struct Shortcuts(pub(super) Reported);
+/// How long a paste may hold up the window. The program that copied can leave its text to be
+/// asked for, and then take any time to answer. Windows calls a window hung after 5 seconds.
+const LIMIT: Duration = if cfg!(test) {
+    pirogue::PATIENCE
+} else {
+    Duration::from_secs(2)
+};
+
+pub struct Shortcuts {
+    from: Reported,
+    limit: Duration,
+    /// A read that took longer. Another one would only wait behind it. (egui shares its plugins
+    /// between threads, which a job alone can't be.)
+    late: Option<Mutex<Job<String>>>,
+}
+
+type Read = fn(&Control) -> io::Result<String>;
+
+/// Tests never read the clipboard of whoever runs them.
+const READ: Read = if cfg!(test) {
+    |_| Err(io::ErrorKind::Unsupported.into())
+} else {
+    clipboard::read_text
+};
 
 /// What the window system reports for a shortcut.
 pub(super) enum Reported {
     /// The key alone. A paste gets its text from this function.
-    Keys(fn(&Control) -> io::Result<String>),
+    Keys(Read),
     /// The clipboard event in place of the key press.
     Events,
     Both,
@@ -26,23 +53,31 @@ pub(super) enum Reported {
 
 impl Shortcuts {
     pub fn native() -> Self {
-        Self(if FROM_WINIT {
+        Self::new(if FROM_WINIT {
             Reported::Events
         } else if cfg!(windows) {
-            Reported::Keys(clipboard::read_text)
+            Reported::Keys(READ)
         } else {
             Reported::Both
         })
     }
 
+    pub(super) fn new(from: Reported) -> Self {
+        Self {
+            from,
+            limit: LIMIT,
+            late: None,
+        }
+    }
+
     /// Complete the frame's `events`, which began with the `start` modifiers held. They open the
     /// list, so `held` can answer for an event that comes before any key.
-    fn complete(&self, events: Vec<Event>, start: Modifiers) -> Vec<Event> {
+    fn complete(&mut self, events: Vec<Event>, start: Modifiers) -> Vec<Event> {
         let mut all = Vec::with_capacity(events.len() + 2);
         all.push(Event::ModifiersChanged(start));
         for event in events {
             let mut follows = None;
-            match (&self.0, &event) {
+            match (&self.from, &event) {
                 (
                     Reported::Keys(read),
                     Event::Key {
@@ -51,7 +86,15 @@ impl Shortcuts {
                         pressed: true,
                         ..
                     },
-                ) => follows = caused(*key, *modifiers, *read),
+                ) => {
+                    let read = *read;
+                    follows = match caused(*key, *modifiers) {
+                        // Without text there is no event. The key still arrives for a terminal,
+                        // which looks for an image or says what is wrong, off this thread.
+                        Some(Event::Paste(_)) => self.text(read).map(Event::Paste),
+                        event => event,
+                    };
+                }
                 (Reported::Events, Event::Copy) => all.extend(replaced(Key::C, held(&all))),
                 (Reported::Events, Event::Cut) => all.extend(replaced(Key::X, held(&all))),
                 _ => (),
@@ -60,6 +103,22 @@ impl Shortcuts {
             all.extend(follows);
         }
         all
+    }
+
+    /// The text of a paste, unless there is none or it isn't there in time.
+    fn text(&mut self, read: Read) -> Option<String> {
+        if let Some(late) = &mut self.late {
+            // What it read was for an earlier press.
+            let _ = late.get_mut().unwrap().try_result()?;
+            self.late = None;
+        }
+        let mut job = Job::start("clipboard", read);
+        let Some(result) = job.wait(self.limit) else {
+            self.late = Some(Mutex::new(job));
+            return None;
+        };
+        let text = result.ok()?.replace("\r\n", "\n");
+        (!text.is_empty()).then_some(text)
     }
 }
 
@@ -78,8 +137,9 @@ impl Plugin for Shortcuts {
     }
 }
 
-/// The clipboard event a key press causes. These are egui-winit's rules for Windows, in its order.
-fn caused(key: Key, m: Modifiers, read: fn(&Control) -> io::Result<String>) -> Option<Event> {
+/// The clipboard event a key press causes, with the text of a paste left out. These are
+/// egui-winit's rules for Windows, in its order.
+fn caused(key: Key, m: Modifiers) -> Option<Event> {
     if key == Key::Cut || key == Key::X && m.command_only() || key == Key::Delete && m.shift {
         Some(Event::Cut)
     } else if key == Key::Copy || key == Key::C && m.command_only() || key == Key::Insert && m.ctrl
@@ -89,17 +149,15 @@ fn caused(key: Key, m: Modifiers, read: fn(&Control) -> io::Result<String>) -> O
         || key == Key::V && m.command_only()
         || key == Key::Insert && m.shift
     {
-        // Without text there is no event. The key still arrives for a terminal, which looks for
-        // an image or says what is wrong, off this thread.
-        let text = read(&Control::default()).ok()?.replace("\r\n", "\n");
-        (!text.is_empty()).then_some(Event::Paste(text))
+        Some(Event::Paste(String::new()))
     } else {
         None
     }
 }
 
 /// The press that egui-winit replaced with a clipboard event. A keyboard's own Copy and Cut keys
-/// cause the same events, but need no modifier.
+/// cause the same events, but need no modifier. With Ctrl down as well, nothing tells them from
+/// Ctrl+C and Ctrl+X.
 fn replaced(key: Key, held: Modifiers) -> Option<Event> {
     held.command_only().then_some(Event::Key {
         key,
@@ -128,6 +186,10 @@ pub(super) fn held(before: &[Event]) -> Modifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        time::Instant,
+    };
 
     const CTRL: Modifiers = Modifiers {
         ctrl: true,
@@ -165,7 +227,7 @@ mod tests {
 
     /// The events after the opening one, which must be `start`.
     fn complete(from: Reported, events: Vec<Event>, start: Modifiers) -> Vec<Event> {
-        let mut all = Shortcuts(from).complete(events, start);
+        let mut all = Shortcuts::new(from).complete(events, start);
         assert_eq!(all.remove(0), Event::ModifiersChanged(start));
         all
     }
@@ -211,6 +273,36 @@ mod tests {
             let press = vec![key(Key::V, CTRL, true)];
             assert_eq!(complete(Reported::Keys(read), press.clone(), CTRL), press);
         }
+    }
+
+    /// The program that copied can hang. Every read waits for it, so a second one helps nobody.
+    #[test]
+    fn a_clipboard_that_does_not_answer_holds_up_one_read() {
+        static HUNG: Mutex<()> = Mutex::new(());
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let hung = HUNG.lock().unwrap();
+        let mut shortcuts = Shortcuts::new(Reported::Keys(|_| {
+            READS.fetch_add(1, Relaxed);
+            drop(HUNG.lock());
+            Ok("text".into())
+        }));
+        let mut paste = |limit| {
+            shortcuts.limit = limit;
+            shortcuts
+                .complete(vec![key(Key::V, CTRL, true)], CTRL)
+                .pop()
+        };
+        // Only the key arrives, and the later ones don't wait at all.
+        for limit in [Duration::ZERO, pirogue::PATIENCE, pirogue::PATIENCE] {
+            assert_eq!(paste(limit), Some(key(Key::V, CTRL, true)));
+        }
+        drop(hung);
+        let start = Instant::now();
+        while paste(pirogue::PATIENCE) != Some(Event::Paste("text".into())) {
+            assert!(start.elapsed() < pirogue::PATIENCE);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(READS.load(Relaxed), 2);
     }
 
     #[test]
@@ -271,7 +363,7 @@ mod tests {
     #[test]
     fn a_frame_starts_with_the_modifiers_the_last_one_ended_with() {
         let ctx = Context::default();
-        ctx.add_plugin(Shortcuts(Reported::Events));
+        ctx.add_plugin(Shortcuts::new(Reported::Events));
         let frame = |events: Vec<Event>| {
             let mut seen = vec![];
             let input = RawInput {

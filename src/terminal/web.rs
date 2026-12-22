@@ -69,7 +69,7 @@ impl Terminal {
         let proxy = Listener::new(wake, size, palette);
         let state = Term::new(config(osc52), &size, proxy.clone());
         let tx = EventLoopSender::default();
-        let _ = proxy.0.tx.set(tx.clone());
+        proxy.set_sender(&tx);
         let vars = lane.map_or_else(Vec::new, |lease| {
             lease
                 .env()

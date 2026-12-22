@@ -120,6 +120,10 @@ impl Browser {
     pub fn busy(&self) -> bool {
         self.review.busy()
     }
+    /// A cleanup review is open or running.
+    pub fn modal(&self) -> bool {
+        self.review.active()
+    }
     pub(in crate::ui) fn remember(&self, saved: &mut crate::ui::saved::Saved) {
         if !self.root.as_os_str().is_empty() {
             saved.set_path("files", &self.root);
