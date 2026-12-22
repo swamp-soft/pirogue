@@ -108,7 +108,7 @@ fn await_state(term: &mut Terminal, reason: &str, test: impl Fn(&Terminal) -> bo
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(15),
+            start.elapsed() < pirogue::PATIENCE,
             "Timed out waiting for {reason}"
         );
         std::thread::sleep(Duration::from_millis(25));

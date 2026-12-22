@@ -246,9 +246,8 @@ mod tests {
         Job::start("test", move |_| Ok(found))
     }
 
-    /// Reap until the worker reports back. The deadline only keeps a bug from
-    /// hanging the test: a sleep of 1 ms can last 15 ms on Windows, and a
-    /// loaded runner can starve the worker, so a count of tries is no bound.
+    /// Reap until the worker reports back. A sleep of 1 ms can last 15 ms on
+    /// Windows, so a count of tries is no bound.
     fn settle(links: &mut Links) {
         let start = std::time::Instant::now();
         loop {
@@ -257,7 +256,7 @@ mod tests {
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < pirogue::PATIENCE,
                 "the worker did not report back"
             );
             std::thread::sleep(Duration::from_millis(1));

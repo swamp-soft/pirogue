@@ -350,7 +350,7 @@ mod tests {
             } else {
                 std::thread::sleep(Duration::from_millis(5))
             }
-            assert!(start.elapsed() < Duration::from_secs(35));
+            assert!(start.elapsed() < crate::PATIENCE);
         }
         assert_eq!(frames, 60);
     }

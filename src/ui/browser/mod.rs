@@ -74,7 +74,14 @@ pub struct Browser {
     places: Vec<PathBuf>,
     dropped: Option<Job<(PathBuf, bool)>>,
     #[cfg(not(target_arch = "wasm32"))]
-    handoff: Option<Job<()>>,
+    handoffs: Vec<Handing>,
+}
+
+/// An item on its way to the platform, by the name the file list shows.
+#[cfg(not(target_arch = "wasm32"))]
+struct Handing {
+    name: String,
+    job: Job<()>,
 }
 
 impl Browser {
@@ -275,21 +282,43 @@ impl Browser {
     #[cfg(not(target_arch = "wasm32"))]
     fn hand_off(&mut self, action: Handoff, path: PathBuf) {
         self.error = None;
-        self.handoff = Some(Job::start("file handoff", move |_| {
-            handoff::run(action, &path)
-        }));
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = clean(&name.to_string_lossy());
+        let job = Job::start("file handoff", move |_| handoff::run(action, &path));
+        self.handoffs.push(Handing { name, job });
+    }
+    /// Show what became of the items handed over. Several can be on their way
+    /// at once, because an opener or a chooser can take a while, so a failure
+    /// names its item.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handed_off(&mut self) {
+        let error = &mut self.error;
+        self.handoffs.retain_mut(|h| {
+            let Some(result) = h.job.try_result() else {
+                return true;
+            };
+            if let Err(e) = result {
+                let failed = format!("{}: {}", h.name, clean(&e.to_string()));
+                match error {
+                    Some(shown) => {
+                        shown.push('\n');
+                        shown.push_str(&failed);
+                    }
+                    None => *error = Some(failed),
+                }
+            }
+            false
+        });
     }
     fn handing_off(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        return self.handoff.is_some();
+        return !self.handoffs.is_empty();
         #[cfg(target_arch = "wasm32")]
         false
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(Err(e)) = Job::poll(&mut self.handoff) {
-            self.error = Some(clean(&e.to_string()));
-        }
+        self.handed_off();
         if self.review.poll(ctx) {
             self.reload();
         }
