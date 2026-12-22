@@ -512,11 +512,6 @@ impl Windows {
             if id == ROOT {
                 self.laid_out(ctx);
             }
-            // The image paste hook reads keys before egui, so it must not
-            // reach a tab while tabs are in flight.
-            if self.holding() {
-                crate::ui::term::paste_key::publish(None);
-            }
         }
         let app = &mut self.live[index].app;
         if app.close_permitted {
