@@ -36,27 +36,28 @@ pub fn run(action: Handoff, path: &Path) -> io::Result<()> {
     if !path.is_absolute() {
         return Err(invalid("Choose a file by its full path"));
     }
-    let meta = fs::symlink_metadata(path)?;
+    // Before anything looks at the item: a device or pipe is opened by that.
+    let target = native(path)?;
+    let meta = fs::symlink_metadata(&target)?;
     // Includes Windows junctions and other reparse points.
     if is_link(&meta) {
         return Err(invalid("Links are not opened from the file list"));
     }
     match action {
-        Handoff::Reveal => platform::reveal(&native(path)?),
+        Handoff::Reveal => platform::reveal(&target),
         Handoff::Open | Handoff::OpenWith => {
             if !meta.is_file() {
                 return Err(invalid("Choose a regular file to open"));
             }
-            let path = native(path)?;
-            if platform::runs_code(&path, &meta) {
+            if platform::runs_code(&target, &meta) {
                 return Err(invalid(format!(
                     "Pirogue does not start programs or scripts. Use Show in {FILE_MANAGER}."
                 )));
             }
             if action == Handoff::Open {
-                platform::open(&path)
+                platform::open(&target)
             } else {
-                platform::open_with(&path)
+                platform::open_with(&target)
             }
         }
     }
@@ -220,44 +221,59 @@ fn native(path: &Path) -> io::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// Windows shell APIs expect a plain drive or UNC path, which Win32 rewrites
-/// before use. Return the path in that form, or nothing when the result could
-/// address another object than the one inspected. A trailing dot or space is
-/// dropped, a colon names an alternate data stream, names such as `NUL` or
-/// `COM1.txt` open a device, and a volume or device path such as
+/// Windows shell APIs expect a plain drive or UNC path with backslashes, which
+/// Win32 rewrites before use. Return the path in that form, or nothing when
+/// the result could address another object than the one named. A trailing dot
+/// or space is dropped, a colon names an alternate data stream, names such as
+/// `NUL` or `COM1.txt` open a device, and a volume or device path such as
 /// `\\?\Volume{…}\a.txt` would become a relative one.
 #[cfg(windows)]
 fn win32_path(raw: &str) -> Option<PathBuf> {
-    use std::path::{Component, Prefix};
+    use std::{
+        ffi::{OsStr, OsString},
+        path::{Component, Prefix},
+    };
     let verbatim = raw.strip_prefix(r"\\?\");
-    let plain = match verbatim {
+    let given = match verbatim {
         Some(rest) => match rest.strip_prefix(r"UNC\") {
             Some(share) => PathBuf::from(format!(r"\\{share}")),
             None => PathBuf::from(rest),
         },
         None => PathBuf::from(raw),
     };
-    let named = |name: &std::ffi::OsStr| name.to_str().is_some_and(win32_name);
-    let mut parts = plain.components();
+    let named = |name: &OsStr| name.to_str().is_some_and(win32_name);
+    let mut parts = given.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return None;
     };
-    let located = match prefix.kind() {
-        Prefix::Disk(_) => true,
-        Prefix::UNC(server, share) => named(server) && named(share),
-        _ => false,
+    // Only `\\?\` itself reads as a verbatim prefix. In `//?/UNC/a` and the
+    // like, `?` is the server, which is no name for one.
+    let mut root = match prefix.kind() {
+        Prefix::Disk(_) => prefix.as_os_str().to_owned(),
+        Prefix::UNC(server, share) if named(server) && named(share) => {
+            let mut root = OsString::from(r"\\");
+            root.push(server);
+            root.push(r"\");
+            root.push(share);
+            root
+        }
+        _ => return None,
     };
-    let kept = located
-        && parts.next() == Some(Component::RootDir)
-        && parts.all(|c| matches!(c, Component::Normal(name) if named(name)));
-    // Windows cleans up `/`, `.` and empty names in a plain path alike when it
-    // is inspected and when it is opened. A path after `\\?\` was inspected as
-    // written, so it must not hold any: they would mean something else here.
-    let clean = verbatim.is_none_or(|rest| {
-        !rest.contains('/')
-            && plain.components().collect::<PathBuf>().as_os_str() == plain.as_os_str()
-    });
-    (kept && clean).then_some(plain)
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    root.push(r"\");
+    let mut plain = PathBuf::from(root);
+    for part in parts {
+        match part {
+            Component::Normal(name) if named(name) => plain.push(name),
+            _ => return None,
+        }
+    }
+    // Windows cleans up `/`, `.` and empty names in a plain path, as the lines
+    // above did. After `\\?\` it takes them as written, where they would mean
+    // something else, so such a path must not hold any.
+    (verbatim.is_none() || plain.as_os_str() == given.as_os_str()).then_some(plain)
 }
 
 /// Whether Win32 uses a folder or file name as written.
@@ -275,7 +291,7 @@ fn win32_name(name: &str) -> bool {
     };
     !name.is_empty()
         && !name.ends_with(['.', ' '])
-        && !name.contains(':')
+        && !name.contains(|c: char| c < ' ' || r#":?*"<>|"#.contains(c))
         && !DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d))
         && !numbered("COM")
         && !numbered("LPT")
@@ -414,9 +430,9 @@ mod platform {
 mod platform {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     /// How long the platform's opener may take to report a failure.
     const PATIENCE: Duration = Duration::from_secs(5);
@@ -426,38 +442,62 @@ mod platform {
         meta.permissions().mode() & 0o111 != 0 || listed(path)
     }
 
+    static OPENERS: Openers = Openers::new();
+
     fn launch(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
         let mut command = Command::new(program);
         command.args(args);
-        settle(command, PATIENCE)
+        OPENERS.run(command, PATIENCE)
     }
 
-    /// Run an opener and report whether it failed within `patience`. Without a
+    /// Openers that were still running when their call returned. Without a
     /// desktop service to hand the item to, `xdg-open` runs the app itself and
-    /// lasts as long as the app does. One still running has done its part. The
-    /// thread stays to collect it when it ends.
-    pub(super) fn settle(mut command: Command, patience: Duration) -> io::Result<()> {
-        let (tx, ended) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("opener".into())
-            .spawn(move || {
-                let _ = tx.send(
-                    command
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status(),
-                );
-            })?;
-        let opened = match ended.recv_timeout(patience) {
-            Ok(status) => status?.success(),
-            Err(RecvTimeoutError::Timeout) => true,
-            Err(RecvTimeoutError::Disconnected) => false,
-        };
-        if !opened {
-            return Err(io::Error::other("The desktop could not open this item"));
+    /// lasts as long as the app does. Each call collects those that have ended
+    /// since, so what they leave behind does not add up and no thread waits.
+    pub(super) struct Openers(Mutex<Vec<Child>>);
+
+    impl Openers {
+        pub(super) const fn new() -> Self {
+            Self(Mutex::new(Vec::new()))
         }
-        Ok(())
+
+        /// Run an opener and report whether it failed within `patience`. One
+        /// still running by then has done its part and is left alone.
+        pub(super) fn run(&self, mut command: Command, patience: Duration) -> io::Result<()> {
+            self.running();
+            let mut opener = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let start = Instant::now();
+            loop {
+                if let Some(status) = opener.try_wait()? {
+                    return status
+                        .success()
+                        .then_some(())
+                        .ok_or_else(|| io::Error::other("The desktop could not open this item"));
+                }
+                if start.elapsed() >= patience {
+                    self.list().push(opener);
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// Collect the openers that have ended and count the others.
+        pub(super) fn running(&self) -> usize {
+            let mut openers = self.list();
+            openers.retain_mut(|opener| matches!(opener.try_wait(), Ok(None)));
+            openers.len()
+        }
+
+        fn list(&self) -> std::sync::MutexGuard<'_, Vec<Child>> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -511,10 +551,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_opener_that_keeps_running_is_not_waited_for() {
+        use crate::PATIENCE;
         use std::{
             process::Command,
             time::{Duration, Instant},
         };
+        let openers = platform::Openers::new();
         let dir = tempfile::tempdir().unwrap();
         let sh = |script: &str| {
             let mut command = Command::new("/bin/sh");
@@ -522,25 +564,28 @@ mod tests {
             command
         };
         // The opener gives up by itself if this test fails before then.
-        let script = "i=0; while [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; \
+        let script = "i=0; while [ ! -e go ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done; \
                       [ -e go ] && : > ended";
-        platform::settle(sh(script), Duration::ZERO).unwrap();
+        openers.run(sh(script), Duration::ZERO).unwrap();
         // It was left running, not stopped.
+        assert_eq!(openers.running(), 1);
         assert!(!dir.path().join("ended").exists());
         fs::write(dir.path().join("go"), "").unwrap();
-        let long = Duration::from_secs(60);
         let start = Instant::now();
-        while !dir.path().join("ended").exists() {
-            assert!(start.elapsed() < long, "the opener did not go on");
+        // It is collected once it has ended.
+        while openers.running() > 0 {
+            assert!(start.elapsed() < PATIENCE, "the opener did not go on");
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(dir.path().join("ended").exists());
 
         // A failure that shows in time is reported.
-        platform::settle(sh("exit 0"), long).unwrap();
-        let err = platform::settle(sh("exit 3"), long).unwrap_err();
+        openers.run(sh("exit 0"), PATIENCE).unwrap();
+        let err = openers.run(sh("exit 3"), PATIENCE).unwrap_err();
         assert!(err.to_string().contains("could not open"), "{err}");
+        // One that cannot start is reported without waiting at all.
         let missing = Command::new(dir.path().join("missing"));
-        let err = platform::settle(missing, long).unwrap_err();
+        let err = openers.run(missing, Duration::ZERO).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
@@ -645,6 +690,19 @@ mod tests {
                 r"\\?\C:a.txt",
                 r"\\.\C:\a.txt",
                 r"\\.\pipe\a",
+                r"\\?/GLOBALROOT/Device/HarddiskVolume3/a.txt",
+                "//?/GLOBALROOT/Device/HarddiskVolume3/a.txt",
+                "//?/Volume{01234567-89ab-cdef-0123-456789abcdef}/a.txt",
+                "//?/UNC/server/share/a.txt",
+                "//?/C:/a.txt",
+                "//./pipe/a",
+                // Not a name on Windows, or a pattern rather than one.
+                r"C:\a\what?.txt",
+                r"C:\a\*.txt",
+                r#"C:\a\"b".txt"#,
+                r"C:\a\<b>.txt",
+                r"C:\a\b|c.txt",
+                "C:\\a\\b\nc.txt",
                 r"C:a.txt",
                 r"\a.txt",
                 // As written, these are not the files their plain forms name.
@@ -659,25 +717,30 @@ mod tests {
             ] {
                 assert!(native(Path::new(refused)).is_err(), "{refused}");
             }
-            for kept in [
-                r"C:\a\console.txt",
-                r"C:\a\null.txt",
-                r"C:\a\COM10",
-                r"C:\a.b\c",
-                // A root the user typed, joined to a name from the list.
-                r"C:/a\b.txt",
-                r"C:\a\\b.txt",
-                r"C:\",
-                r"\\?\C:\",
-                r"\\server\share\a.txt",
-                r"\\wsl.localhost\Ubuntu\home\a.txt",
+            // The shell gets backslashes, whatever the user typed for the root
+            // that a name from the list is joined to.
+            for (given, plain) in [
+                (r"C:\a\console.txt", r"C:\a\console.txt"),
+                (r"C:\a\null.txt", r"C:\a\null.txt"),
+                (r"C:\a\COM10", r"C:\a\COM10"),
+                (r"C:\a.b\c", r"C:\a.b\c"),
+                (r"c:/a\b.txt", r"c:\a\b.txt"),
+                (r"C:\a\\b.txt", r"C:\a\b.txt"),
+                (r"C:\a\.\b.txt", r"C:\a\b.txt"),
+                (r"C:\", r"C:\"),
+                (r"\\?\C:\", r"C:\"),
+                (r"\\server\share\a.txt", r"\\server\share\a.txt"),
+                (r"//server/share\a.txt", r"\\server\share\a.txt"),
+                (r"\\?\UNC\server\share\a.txt", r"\\server\share\a.txt"),
+                (
+                    r"\\wsl.localhost\Ubuntu\home\a.txt",
+                    r"\\wsl.localhost\Ubuntu\home\a.txt",
+                ),
             ] {
-                assert!(native(Path::new(kept)).is_ok(), "{kept}");
+                // As text: comparing paths would treat `/` and `\` as one.
+                let got = native(Path::new(given)).unwrap();
+                assert_eq!(got.as_os_str(), plain, "{given}");
             }
-            assert_eq!(
-                native(Path::new(r"\\?\UNC\server\share\a.txt")).unwrap(),
-                Path::new(r"\\server\share\a.txt")
-            );
         }
     }
 
