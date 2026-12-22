@@ -624,6 +624,10 @@ impl Workbench {
     fn busy(&self) -> bool {
         self.storage.busy() || self.browser.busy() || self.terminals.committing()
     }
+    /// Whether this window can close without asking or waiting for anything.
+    fn idle(&self) -> bool {
+        !self.busy() && !self.terminals.live() && !self.terminals.closing()
+    }
     /// Allow a request to close this window, or keep it open and ask about what still runs in it.
     fn answer_close(&mut self, ctx: &egui::Context) {
         let busy = self.busy();

@@ -1,7 +1,7 @@
 //! The desktop's side of a restart: stopping and resuming every window's
 //! tabs in the old Pirogue, rebuilding the windows in the new one, and
 //! keeping input out of tabs while they are in flight. See `ui::restart`.
-use super::{Desktop, Window, Windows, egui, minimized};
+use super::{Desktop, Window, Windows, egui, hidden};
 use crate::ui::{
     restart::{self, Manifest, Restart, Source, Step, Target, WindowPlan},
     style::{Theme, sans, strong},
@@ -66,7 +66,7 @@ impl Painted {
                 .any(|&(w, first)| w == id && ctx.cumulative_frame_nr_for(id) > first)
         };
         self.0.iter().any(|&(id, _)| painted(id))
-            && windows.all(|id| painted(id) || minimized(ctx, id))
+            && windows.all(|id| painted(id) || hidden(ctx, id))
     }
 }
 

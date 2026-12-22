@@ -91,6 +91,16 @@ fn an_approval_that_closed_nothing_does_not_keep_tabs_out() {
     }
 }
 
+/// The window that takes the root's place goes by another count of frames, which can be far behind.
+#[test]
+fn an_approval_does_not_follow_the_tabs_to_another_window() {
+    let ctx = Context::default();
+    let mut tabs = Tabs::new(&ctx, pirogue::terminal::Profile::Piro);
+    tabs.approved_frame = Some(ctx.cumulative_frame_nr() + 1000);
+    tabs.reparent(ViewportId::ROOT);
+    assert!(tabs.can_receive(1));
+}
+
 #[test]
 fn names_arriving_cannot_move_buttons_at_minimum_size() {
     let ctx = Context::default();

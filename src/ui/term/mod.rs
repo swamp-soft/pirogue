@@ -394,6 +394,8 @@ impl Tabs {
     pub fn reparent(&mut self, id: egui::ViewportId) {
         *self.surface.lock().unwrap() = id;
         self.movement.press = None;
+        // Each window counts its own frames, so this one's says nothing about the new window's.
+        self.approved_frame = None;
         for t in &mut self.tabs {
             t.clipboard.cancel();
             t.ime.clear();

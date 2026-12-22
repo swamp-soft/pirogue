@@ -1,6 +1,6 @@
 //! One in-app gesture. Coordinates move through desktop pixels so source
 //! and destination can use different display scales and negative origins.
-use super::{Context, Id, Page, Pos2, Windows, egui, minimized};
+use super::{Context, Id, Page, Pos2, Windows, egui, hidden};
 use crate::ui::{
     saved::Spot,
     style::{mix, strong},
@@ -96,8 +96,8 @@ impl Windows {
             .live
             .iter()
             .filter(|w| w.bounds.is_some_and(|b| b.pixels.contains(p)))
-            // A minimized window isn't drawn, so it keeps its last bounds.
-            .filter(|w| !minimized(ctx, w.id))
+            // A hidden window isn't drawn, so it keeps its last bounds.
+            .filter(|w| !hidden(ctx, w.id))
             .max_by_key(|w| w.front)
         else {
             let gap = origin.pixels.distance_to_pos(p) / origin.scale;

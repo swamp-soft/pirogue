@@ -206,26 +206,67 @@ fn another_minimized_window_comes_back_to_answer_for_itself() {
     assert_eq!(host.windows(), [1, 2]);
 }
 
+/// Nothing has to be asked, so the window doesn't come back only to disappear.
 #[test]
-fn a_tab_is_not_dropped_into_a_minimized_window() {
+fn another_minimized_window_with_nothing_running_closes_at_once() {
+    let mut host = Host::open(true);
+    let second = host.add(false);
+    let out = host.logic(&[(ROOT, report(true, false)), (second, report(true, true))]);
+    assert_eq!(host.windows(), [1]);
+    // The root window is not drawn, and until it is the other one's native window stays.
+    assert!(out.contains(&(second, Cmd::Visible(false))), "{out:?}");
+    assert!(!restored(&out, second), "{out:?}");
+    assert!(!restored(&out, ROOT), "{out:?}");
+    assert!(!cancelled(&out), "{out:?}");
+}
+
+/// The taskbar can close a window that is behind another one.
+#[test]
+fn a_window_that_asks_before_it_closes_comes_to_the_front() {
+    let mut host = Host::open(true);
+    let second = host.add(true);
+    for id in [ROOT, second] {
+        for focused in [true, false] {
+            let close = ViewportInfo {
+                focused: Some(focused),
+                ..report(false, true)
+            };
+            let out = host.draw(id, &[(id, close)]);
+            assert!(out.contains(&(id, Cmd::CancelClose)), "{out:?}");
+            assert!(host.with(id, |app| app.terminals.closing()));
+            assert_eq!(restored(&out, id), !focused, "{out:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tab_is_not_dropped_into_a_hidden_window() {
     let mut host = Host::open(false);
     let second = host.add(false);
-    let at = |left: f32, minimized| ViewportInfo {
+    let at = |left: f32, minimized, occluded| ViewportInfo {
         inner_rect: Some(Rect::from_min_size(egui::pos2(left, 0.), vec2(900., 600.))),
-        ..report(minimized, false)
+        minimized,
+        occluded,
+        ..Default::default()
     };
-    host.draw(ROOT, &[(ROOT, at(0., false)), (second, at(1000., false))]);
-    host.draw(second, &[(ROOT, at(0., false)), (second, at(1000., false))]);
-    for minimized in [false, true] {
-        let input = host.input(ROOT, &[(second, at(1000., minimized))]);
+    let shown = |left| at(left, Some(false), Some(false));
+    host.draw(ROOT, &[(ROOT, shown(0.)), (second, shown(1000.))]);
+    host.draw(second, &[(ROOT, shown(0.)), (second, shown(1000.))]);
+    for (hidden, info) in [
+        (false, shown(1000.)),
+        (true, at(1000., Some(true), Some(false))),
+        // Wayland doesn't say which windows are minimized, only which ones can't be seen.
+        (true, at(1000., None, Some(true))),
+    ] {
+        let input = host.input(ROOT, &[(second, info)]);
         let _ = host.ctx.run_logic(&input, |_| {});
         let state = host.desktop.state.lock().unwrap();
         let target = state.destination(&host.ctx, 0, egui::pos2(1400., 300.));
         match target {
-            Some(drag::Target::Window(id, _)) => assert!(id == second && !minimized),
+            Some(drag::Target::Window(id, _)) => assert!(id == second && !hidden),
             Some(drag::Target::New(spot)) => {
                 let spot = spot.unwrap();
-                assert!(minimized);
+                assert!(hidden);
                 assert_eq!((spot.corner, spot.scale), (egui::pos2(1310., 232.), 1.));
             }
             None => panic!("There is somewhere to drop the tab"),

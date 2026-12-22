@@ -154,6 +154,11 @@ impl Tabs {
         }
     }
 
+    /// Whether closing the window would end a program.
+    pub fn live(&self) -> bool {
+        self.tabs.iter().any(|t| !t.term.exited())
+    }
+
     pub fn closing(&self) -> bool {
         self.closing.is_some()
     }

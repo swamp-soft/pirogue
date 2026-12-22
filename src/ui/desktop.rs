@@ -193,9 +193,10 @@ impl eframe::App for Desktop {
     }
 }
 
-/// Whether the system says that a window of this app is minimized.
-fn minimized(ctx: &Context, id: Id) -> bool {
-    ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.minimized)) == Some(true)
+/// Whether the system says that nobody can see a window of this app. eframe doesn't draw it then.
+/// Some systems don't say that a window is minimized, only that all of it is covered.
+fn hidden(ctx: &Context, id: Id) -> bool {
+    ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.visible())) == Some(false)
 }
 
 impl Windows {
@@ -279,6 +280,12 @@ impl Windows {
         let id = self.live[index].id;
         ctx.send_viewport_cmd_to(id, Cmd::Minimized(false));
         ctx.send_viewport_cmd_to(id, Cmd::Focus);
+        // On Wayland no program may raise its own window. It can ask for attention.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) {
+            let attention = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd_to(id, Cmd::RequestUserAttention(attention));
+        }
         ctx.request_repaint_of(id);
     }
 
@@ -326,9 +333,10 @@ impl Windows {
         ctx.request_repaint_of(self.live[from].id);
     }
 
-    /// Answer a request to close the root window. The other windows answer
-    /// theirs when they are drawn, which a hidden one is not, so bring back
-    /// any that has to. The taskbar can close a window that is minimized.
+    /// Answer a request to close the root window, or one that is hidden. The
+    /// others answer theirs when they are drawn, which a hidden one is not.
+    /// The taskbar can close a window that is minimized. One that has to ask
+    /// first comes back to do so.
     fn answer_close(&mut self, ctx: &Context, gl: Option<&glow::Context>) {
         // No window may close while tabs are in flight.
         #[cfg(windows)]
@@ -336,35 +344,40 @@ impl Windows {
             restart::hold_input(ctx);
             return;
         }
-        let asked = |id: Id| {
+        let asked = |id: &Id| {
             ctx.input(|i| {
-                i.raw
-                    .viewports
-                    .get(&id)
-                    .filter(|v| v.close_requested())
-                    .map(|v| v.visible() == Some(false))
+                let window = i.raw.viewports.get(id);
+                window.is_some_and(|v| v.close_requested())
             })
         };
-        for (index, window) in self.live.iter().enumerate() {
-            if window.id != ROOT && asked(window.id) == Some(true) {
+        let mut others: Vec<_> = self.live.iter().map(|w| w.id).collect();
+        others.retain(|id| *id != ROOT && asked(id) && hidden(ctx, *id));
+        for id in others {
+            let index = self.index(id).expect("only its own close removes it");
+            if self.live[index].app.idle() {
+                // Its native window lasts until the root window is drawn, and
+                // that one can be hidden too.
+                ctx.send_viewport_cmd_to(id, Cmd::Visible(false));
+                self.close(ctx, index, gl);
+            } else {
                 self.focus(ctx, index);
             }
         }
-        let Some(hidden) = asked(ROOT) else {
+        if !asked(&ROOT) {
             // Nothing asked, or whatever allowed the last request to close
             // the root window kept it open after all.
             if let Some(index) = self.index(ROOT) {
                 self.live[index].app.close_permitted = false;
             }
             return;
-        };
+        }
         if let Some(index) = self.index(ROOT) {
             let app = &mut self.live[index].app;
             app.answer_close(ctx);
             if app.close_permitted {
                 self.close(ctx, index, gl);
-            } else if hidden {
-                self.focus(ctx, index);
+            } else {
+                self.show_answer(ctx, index);
             }
         } else if !self.live.is_empty() {
             ctx.send_viewport_cmd(Cmd::CancelClose);
@@ -376,6 +389,16 @@ impl Windows {
                 root.events.retain(|e| *e != egui::ViewportEvent::Close);
             }
         });
+    }
+
+    /// A window that stays open asks why, or says what it waits for. The
+    /// request can come while another window has the keyboard, or covers it.
+    fn show_answer(&self, ctx: &Context, index: usize) {
+        let id = self.live[index].id;
+        let focused = ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.focused));
+        if hidden(ctx, id) || focused == Some(false) {
+            self.focus(ctx, index);
+        }
     }
 
     fn close(&mut self, ctx: &Context, index: usize, gl: Option<&glow::Context>) {
@@ -560,6 +583,9 @@ impl Windows {
         let app = &mut self.live[index].app;
         app.paint(ui, gl);
         self.applied = app.theme;
+        if !app.close_permitted && ctx.input(|i| i.viewport().close_requested()) {
+            self.show_answer(ctx, index);
+        }
         // Text fields copy through egui-winit, which writes the clipboard on
         // this thread and gives up silently when another program holds it.
         // Their copies go to the clipboard worker like every other copy.
