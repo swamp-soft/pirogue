@@ -165,10 +165,28 @@ fn history_config() -> rustyline::Result<(Config, MemHistory)> {
     Ok((config, history))
 }
 
+/// Delete a word with Ctrl+Backspace and Ctrl+Delete, as in PowerShell,
+/// Windows text fields and most editors. Ctrl+Left and Ctrl+Right already
+/// move by word. Both bindings apply everywhere, but most Unix terminals
+/// send Ctrl+Backspace as Ctrl+H, which stays a plain backspace there;
+/// Alt+Backspace and Ctrl+W delete a word.
+fn bind_word_keys<H: rustyline::Helper, I: rustyline::history::History>(editor: &mut Editor<H, I>) {
+    use rustyline::{At, Cmd, KeyCode, KeyEvent, Modifiers, Movement, Word};
+    editor.bind_sequence(
+        KeyEvent(KeyCode::Backspace, Modifiers::CTRL),
+        Cmd::Kill(Movement::BackwardWord(1, Word::Emacs)),
+    );
+    editor.bind_sequence(
+        KeyEvent(KeyCode::Delete, Modifiers::CTRL),
+        Cmd::Kill(Movement::ForwardWord(1, At::AfterEnd, Word::Emacs)),
+    );
+}
+
 fn interactive() -> rustyline::Result<u8> {
     let (config, history) = history_config()?;
     let mut editor = Editor::<editor::Assist, MemHistory>::with_history(config, history)?;
     editor.set_helper(Some(editor::Assist(HistoryHinter::new())));
+    bind_word_keys(&mut editor);
     let mut session = Session::default();
     if env::var_os("PIROGUE_REMEMBER_FOLDERS").is_none_or(|v| v != "0") {
         session.places = jump::Places::local().ok();

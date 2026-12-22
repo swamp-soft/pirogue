@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Word editing in Piro.** Ctrl+Backspace and Ctrl+Delete delete a whole word at the Piro prompt, as Ctrl+W and Alt+Backspace do. In a Pirogue tab on Windows, Ctrl+H sends the same key as Ctrl+Backspace and deletes a word too. On macOS and Linux most terminals send Ctrl+Backspace as a plain backspace.
 - On Windows, `piro lane notify` and saving lanes, folder shortcuts or desktop preferences no longer fail with "Access is denied" while another Pirogue window reads the same file.
 - On Windows, a program left over from an earlier process with the same ID is no longer taken for a tab's program. It could keep an image paste from reaching an agent, name the wrong program when you close a tab, or resolve file links in the wrong folder.
 

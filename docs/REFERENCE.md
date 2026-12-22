@@ -64,6 +64,12 @@ Use Tab for path completion and Ctrl+R to search up to 1,000 commands from
 this session. A leading space keeps a command out of Piro's history. Other
 programs and terminal scrollback can still retain the input.
 `cd -` returns to the previous folder. Ctrl+D or `exit` closes the shell.
+Ctrl+Left and Ctrl+Right move by word. Ctrl+W or Alt+Backspace deletes the
+word before the cursor, and Alt+D the word after it. Ctrl+Backspace and
+Ctrl+Delete also delete a word, except that most macOS and Linux terminals
+send Ctrl+Backspace as Ctrl+H, a plain backspace. On Windows a Pirogue tab
+sends Ctrl+H as Ctrl+Backspace, so it deletes a word too. Ctrl+U and Ctrl+K delete
+to the start or end of the line.
 
 The prompt remembers the folders you enter with `cd`. When the words after
 `cd` do not name a folder, Piro goes to the remembered folder whose path
