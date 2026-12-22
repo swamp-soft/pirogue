@@ -29,6 +29,8 @@ pub(super) struct Arrival {
     /// The old Pirogue until it has exited. The sessions run here after that.
     source: Option<Source>,
     painted: Painted,
+    /// Tells the old Pirogue to exit.
+    confirm: fn(&Source),
     /// When this Pirogue confirmed.
     confirmed: Option<Instant>,
     /// Lane runs to take back once the old Pirogue has exited.
@@ -42,8 +44,9 @@ pub(super) struct Arrival {
 }
 
 /// Which windows have painted: the number of each one's first frame, once it
-/// was laid out. eframe paints a frame after its ui pass returns and ends the
-/// app if that fails, so a later frame number means the first one is painted.
+/// was laid out. egui counts a frame when its ui pass ends, and eframe paints it
+/// after that. If that fails it ends the app, so a window that finished a second
+/// frame has painted its first.
 #[derive(Default)]
 struct Painted(Vec<(ViewportId, u64)>);
 
@@ -63,10 +66,31 @@ impl Painted {
         let painted = |id: ViewportId| {
             self.0
                 .iter()
-                .any(|&(w, first)| w == id && ctx.cumulative_frame_nr_for(id) > first)
+                .any(|&(w, first)| w == id && ctx.cumulative_frame_nr_for(id) > first + 1)
         };
         self.0.iter().any(|&(id, _)| painted(id))
             && windows.all(|id| painted(id) || hidden(ctx, id))
+    }
+}
+
+#[cfg(test)]
+impl Arrival {
+    /// Just after a restart. This process stands in for an old Pirogue that never exits.
+    pub(super) fn new() -> Self {
+        Self {
+            source: Some(Source::open(std::process::id()).unwrap()),
+            painted: Painted::default(),
+            confirm: |_| (),
+            confirmed: None,
+            runs: None,
+            lanes: None,
+            takeover: None,
+            deadline: None,
+        }
+    }
+
+    pub(super) fn confirmed(&self) -> bool {
+        self.confirmed.is_some()
     }
 }
 
@@ -310,7 +334,7 @@ impl Windows {
                     repaint(ctx, &self.live, POLL);
                     return;
                 }
-                restart::confirm(source);
+                (arrival.confirm)(source);
                 arrival.confirmed = Some(Instant::now());
             }
             if source.running() {
@@ -448,6 +472,7 @@ impl Desktop {
             state.arrival = Some(Arrival {
                 source: Some(source),
                 painted: Painted::default(),
+                confirm: restart::confirm,
                 confirmed: None,
                 runs: Some(runs),
                 lanes: None,
@@ -508,18 +533,22 @@ mod tests {
         let all = |painted: &Painted, ctx: &Context| painted.all(ctx, [root, second].into_iter());
         assert!(!all(&painted, &ctx));
 
-        // A frame is painted after its last pass.
-        frame(&ctx, root, 2, |ctx| {
-            painted.laid_out(ctx);
-            assert!(!painted.all(ctx, [root].into_iter()));
-        });
+        // A frame is painted after its last pass, and nothing says so until the next one is
+        // finished.
+        for _ in 0..2 {
+            assert!(!painted.all(&ctx, [root].into_iter()));
+            frame(&ctx, root, 2, |ctx| {
+                painted.laid_out(ctx);
+                assert!(!painted.all(ctx, [root].into_iter()));
+            });
+        }
         assert!(painted.all(&ctx, [root].into_iter()));
         assert!(!all(&painted, &ctx), "The second window never painted");
 
-        frame(&ctx, second, 1, |ctx| {
-            painted.laid_out(ctx);
-            assert!(!all(&painted, ctx));
-        });
+        for _ in 0..2 {
+            assert!(!all(&painted, &ctx));
+            frame(&ctx, second, 1, |ctx| painted.laid_out(ctx));
+        }
         assert!(all(&painted, &ctx));
     }
 
@@ -533,7 +562,9 @@ mod tests {
             !painted.all(&ctx, [second].into_iter()),
             "Nothing has shown that this build can paint"
         );
-        frame(&ctx, root, 1, |ctx| painted.laid_out(ctx));
+        for _ in 0..2 {
+            frame(&ctx, root, 1, |ctx| painted.laid_out(ctx));
+        }
         assert!(!painted.all(&ctx, [root, second].into_iter()));
         minimize(&ctx, second);
         assert!(painted.all(&ctx, [root, second].into_iter()));

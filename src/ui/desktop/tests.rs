@@ -319,6 +319,34 @@ fn a_window_that_takes_the_roots_place_stays_where_it_was() {
     );
 }
 
+/// A build that can't paint one of its windows must be refused while the old Pirogue still runs.
+#[cfg(windows)]
+#[test]
+fn a_restart_is_confirmed_once_every_window_has_painted() {
+    let mut host = Host::open(false);
+    let second = host.add(false);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    host.ctx
+        .set_repaint_observer(move |info| seen.lock().unwrap().push(info.viewport_id));
+    host.desktop.state.lock().unwrap().arrival = Some(restart::Arrival::new());
+    let confirmed = |host: &mut Host| {
+        asked.lock().unwrap().clear();
+        host.logic(&[]);
+        let state = host.desktop.state.lock().unwrap();
+        state.arrival.as_ref().unwrap().confirmed()
+    };
+    // The second frame shows that the first was painted.
+    for id in [ROOT, ROOT, second, second] {
+        assert!(!confirmed(&mut host));
+        let asked = asked.lock().unwrap();
+        assert!(asked.contains(&ROOT) && asked.contains(&second));
+        drop(asked);
+        host.draw(id, &[]);
+    }
+    assert!(confirmed(&mut host));
+}
+
 #[test]
 fn a_window_that_takes_the_minimized_roots_place_is_not_minimized() {
     let mut host = Host::open(false);
