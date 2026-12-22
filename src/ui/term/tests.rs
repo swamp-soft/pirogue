@@ -1,7 +1,10 @@
 //! Native PTY and desktop event loop together. The egui context is private
 //! to the test, so clipboard output never reaches the system clipboard.
 use super::*;
-use crate::ui::style::{self, Theme};
+use crate::ui::{
+    shortcuts::{FROM_WINIT, Reported, Shortcuts},
+    style::{self, Theme},
+};
 use egui::{
     CentralPanel, Context, DroppedFile, Event, FullOutput, MouseWheelUnit, OutputCommand,
     PointerButton, Pos2, RawInput,
@@ -49,6 +52,7 @@ impl<'a> Harness<'a> {
     ) -> Self {
         pirogue::initialize_process().unwrap();
         let ctx = Context::default();
+        ctx.add_plugin(Shortcuts(if FROM_WINIT { Reported::Events } else { KEYS }));
         style::fonts(&ctx);
         Theme::BAYOU.apply(&ctx);
         let mut tabs = Tabs::new_in(&ctx, Profile::Piro, ctx.viewport_id(), osc52);
@@ -101,37 +105,50 @@ impl<'a> Harness<'a> {
             if ready(&self.tabs.tabs[0].term) {
                 return frame;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "Waiting for {label}"
-            );
+            assert!(start.elapsed() < pirogue::PATIENCE, "Waiting for {label}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
 
-/// The events of a shortcut pressed and let go within one frame. egui reports
-/// some presses as `event` instead of a key.
-fn tap(modifiers: Modifiers, key: Key, event: Option<Event>) -> Vec<Event> {
-    let press = |pressed| Event::Key {
+/// Windows reports only keys. This clipboard holds no text, as after a screenshot.
+const KEYS: Reported = Reported::Keys(|_| Err(std::io::Error::other("no text")));
+
+/// Ctrl as egui reports it off a Mac, where it is also the shortcut key.
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
+
+fn key(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
+    Event::Key {
         key,
         physical_key: None,
         pressed,
         repeat: false,
         modifiers,
-    };
+    }
+}
+
+/// The events of a key pressed and let go within one frame. `event` is what egui-winit reports
+/// in place of the press.
+fn tap(modifiers: Modifiers, k: Key, event: Option<Event>) -> Vec<Event> {
     vec![
         Event::ModifiersChanged(modifiers),
-        event.unwrap_or_else(|| press(true)),
-        press(false),
+        event.unwrap_or_else(|| key(k, modifiers, true)),
+        key(k, modifiers, false),
         Event::ModifiersChanged(Modifiers::NONE),
     ]
 }
 
 /// Ctrl+C as this system reports it.
 fn interrupt() -> Vec<Event> {
-    let copy = (!cfg!(target_os = "macos")).then_some(Event::Copy);
-    tap(Modifiers::CTRL, Key::C, copy)
+    if cfg!(target_os = "macos") {
+        tap(Modifiers::CTRL, Key::C, None)
+    } else {
+        tap(CTRL, Key::C, FROM_WINIT.then_some(Event::Copy))
+    }
 }
 
 /// Copy an executable from another process. Written here, the copy's open
@@ -165,31 +182,164 @@ fn raw_program<'a>(root: &'a Path, script: &str) -> Harness<'a> {
     Harness::program(root, Path::new("/bin/sh"), vec!["-c".into(), script])
 }
 
-/// A slow frame, or a program that types for the user, can deliver a whole
-/// shortcut at once. The program still gets the keys that were pressed.
+/// A slow frame, or a program that types for the user, can deliver several shortcuts at once.
+/// The program gets the keys that were pressed, however the system reports them.
 #[cfg(unix)]
 #[test]
-fn shortcuts_within_one_frame_reach_the_program_as_pressed() {
-    let dir = tempfile::tempdir().unwrap();
-    let script = "printf ready; dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' '";
-    let mut h = raw_program(dir.path(), script);
-    // Copy and Cut stand for these keys everywhere but on a Mac.
-    h.ctx.set_os(egui::os::OperatingSystem::Windows);
-    h.wait("raw input", |t| t.display.text().contains("ready"));
-    let delete = Modifiers::CTRL | Modifiers::SHIFT;
-    let mut alt = tap(Modifiers::ALT, Key::B, None);
-    alt.insert(2, Event::Text("b".into()));
-    for events in [
-        tap(Modifiers::CTRL, Key::Insert, Some(Event::Copy)),
-        tap(Modifiers::CTRL, Key::C, Some(Event::Copy)),
-        tap(delete, Key::Delete, Some(Event::Cut)),
-        tap(Modifiers::CTRL, Key::X, Some(Event::Cut)),
-        alt,
-        vec![Event::Text("b".into())],
-    ] {
-        h.frame(events, vec![]);
+fn shortcuts_reach_the_program_as_pressed() {
+    const NONE: Modifiers = Modifiers::NONE;
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+    const ALT: Modifiers = Modifiers::ALT;
+    let both = CTRL | SHIFT;
+    let held = Event::ModifiersChanged;
+    let sent = [
+        "03",
+        "1b5b333b327e",
+        "1b5b333b367e",
+        "18",
+        "03",
+        "0318",
+        "1b62",
+        "62",
+    ]
+    .concat();
+    for events in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "printf ready; dd bs=1 count={} 2>/dev/null | od -An -v -tx1 | tr -d ' \\n'",
+            sent.len() / 2
+        );
+        let mut h = raw_program(dir.path(), &script);
+        // A Mac reports Ctrl+C as a key of its own.
+        h.ctx.set_os(egui::os::OperatingSystem::Windows);
+        h.ctx.with_plugin(|s: &mut Shortcuts| {
+            s.0 = if events { Reported::Events } else { KEYS };
+        });
+        h.wait("raw input", |t| t.display.text().contains("ready"));
+        let copy = events.then_some(Event::Copy);
+        let cut = events.then_some(Event::Cut);
+        let c = copy.clone().unwrap_or_else(|| key(Key::C, CTRL, true));
+        for frame in [
+            // These only copy, and nothing is selected.
+            tap(CTRL, Key::Insert, None),
+            tap(both, Key::C, None),
+            tap(NONE, Key::Copy, copy.clone()),
+            tap(CTRL, Key::C, copy.clone()),
+            tap(SHIFT, Key::Delete, None),
+            tap(both, Key::Delete, None),
+            tap(CTRL, Key::X, cut.clone()),
+            // C pressed and let go while Insert is still down from a copy.
+            vec![
+                held(CTRL),
+                key(Key::Insert, CTRL, true),
+                c,
+                key(Key::C, CTRL, false),
+                key(Key::Insert, CTRL, false),
+                held(NONE),
+            ],
+            [tap(CTRL, Key::C, copy), tap(CTRL, Key::X, cut)].concat(),
+            vec![
+                held(ALT),
+                key(Key::B, ALT, true),
+                Event::Text("b".into()),
+                key(Key::B, ALT, false),
+                held(NONE),
+            ],
+            // Alt pressed after the text is not part of it.
+            vec![Event::Text("b".into()), held(ALT), held(NONE)],
+        ] {
+            h.frame(frame, vec![]);
+        }
+        h.wait("the keys", |t| t.display.text().contains(&sent));
     }
-    h.wait("the keys", |t| t.display.text().contains("03181b6262"));
+}
+
+/// Held a little too long, Ctrl+C repeats after its selection is gone. It must not go on to
+/// interrupt the program.
+#[cfg(unix)]
+#[test]
+fn a_held_ctrl_c_copies_and_does_not_interrupt() {
+    for events in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "printf ready; dd bs=1 count=2 2>/dev/null | od -An -tx1 | tr -d ' '";
+        let mut h = raw_program(dir.path(), script);
+        h.ctx.set_os(egui::os::OperatingSystem::Windows);
+        h.ctx.with_plugin(|s: &mut Shortcuts| {
+            s.0 = if events { Reported::Events } else { KEYS };
+        });
+        h.wait("raw input", |t| t.display.text().contains("ready"));
+        let press = || match events {
+            true => Event::Copy,
+            false => key(Key::C, CTRL, true),
+        };
+        h.tabs.tabs[0].term.select_all();
+        // Ctrl goes down in a frame of its own.
+        h.send(Event::ModifiersChanged(CTRL));
+        let out = h.send(press());
+        assert!(
+            out.platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s.contains("ready")))
+        );
+        h.send(press());
+        h.send(key(Key::C, CTRL, false));
+        h.frame(
+            vec![
+                Event::ModifiersChanged(Modifiers::NONE),
+                Event::Text("x".into()),
+                Event::ModifiersChanged(CTRL),
+                press(),
+            ],
+            vec![],
+        );
+        h.wait("the keys", |t| t.display.text().contains("7803"));
+    }
+}
+
+/// A clipboard that holds only a screenshot has no text to report, so the key alone must start
+/// the paste. A tab that refuses pastes says so before anything reads the clipboard.
+#[test]
+fn a_paste_key_without_text_still_asks_once() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let mut h = raw_program(dir.path(), "true");
+    #[cfg(windows)]
+    let mut h = {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        Harness::program(dir.path(), &system.join("cmd.exe"), vec!["/d".into()])
+    };
+    h.tabs.tabs[0].monitor = Some(Monitor::Agents);
+    h.frame(vec![], vec![]);
+    let asked = |h: &mut Harness| {
+        let error = h.tabs.tabs[0].error.take();
+        error.is_some_and(|e| e.contains("shell tab"))
+    };
+    let shift = Modifiers::SHIFT;
+    for frame in [
+        tap(CTRL, Key::V, None),
+        tap(CTRL | shift, Key::V, None),
+        tap(shift, Key::Insert, None),
+        tap(Modifiers::NONE, Key::Paste, None),
+    ] {
+        h.frame(frame.clone(), vec![]);
+        assert!(asked(&mut h), "{frame:?}");
+    }
+    h.send(key(Key::V, CTRL, true));
+    assert!(asked(&mut h));
+    h.send(key(Key::V, CTRL, true));
+    assert!(!asked(&mut h), "a held key asked again");
+    h.send(key(Key::V, CTRL, false));
+    assert!(!asked(&mut h));
+    // egui-winit took the press, and only the release is left.
+    h.send(key(Key::V, CTRL, false));
+    assert_eq!(asked(&mut h), FROM_WINIT);
+    // Text comes with the key, so nothing else looks at the clipboard.
+    h.tabs.tabs[0].monitor = None;
+    h.ctx
+        .with_plugin(|s: &mut Shortcuts| s.0 = Reported::Keys(|_| Ok("text".into())));
+    h.frame(tap(CTRL, Key::V, None), vec![]);
+    assert!(!h.tabs.status(true).contains("canceled"));
 }
 
 /// Text copied to the clipboard by every frame until the status bar reports a clipboard event.
@@ -214,10 +364,7 @@ fn clipboard_outcome(h: &mut Harness<'_>, mut copied: Vec<String>) -> (Vec<Strin
         {
             return (copied, status);
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "no clipboard event"
-        );
+        assert!(start.elapsed() < pirogue::PATIENCE, "no clipboard event");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -320,7 +467,7 @@ fn a_clipboard_read_is_answered_only_as_the_user_decides() {
         let start = Instant::now();
         while !h.tabs.tabs[0].read_pending() {
             h.frame(vec![], vec![]);
-            assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+            assert!(start.elapsed() < pirogue::PATIENCE, "no read request");
             std::thread::sleep(Duration::from_millis(20));
         }
         // Nothing is sent before the user answers.
@@ -422,10 +569,7 @@ fn osc52_disabled_blocks_clipboard_writes_and_reads() {
                     _ => None,
                 }),
         );
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "waiting for done"
-        );
+        assert!(start.elapsed() < pirogue::PATIENCE, "waiting for done");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(copied.is_empty(), "{copied:?}");
@@ -443,7 +587,7 @@ fn expired_clipboard_read_answers_empty() {
     let start = Instant::now();
     while !h.tabs.tabs[0].read_pending() {
         h.frame(vec![], vec![]);
-        assert!(start.elapsed() < Duration::from_secs(10), "no read request");
+        assert!(start.elapsed() < pirogue::PATIENCE, "no read request");
         std::thread::sleep(Duration::from_millis(20));
     }
     h.tabs.tabs[0].expire_read();
@@ -544,19 +688,14 @@ fn desktop_pty_interactions() {
         h.send(Event::PointerMoved(point));
         h.send(button(point, pressed));
     }
-    let out = h.send(Event::Key {
-        key: Key::C,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers {
-            ctrl: !cfg!(target_os = "macos"),
-            mac_cmd: cfg!(target_os = "macos"),
-            command: true,
-            shift: true,
-            ..Modifiers::NONE
-        },
-    });
+    let copy = Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        command: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let out = h.frame(tap(copy, Key::C, None), vec![]);
     assert!(
         out.platform_output
             .commands
@@ -567,10 +706,8 @@ fn desktop_pty_interactions() {
     // With nothing selected they do nothing at all. Ctrl+C still interrupts,
     // which drops the line being typed.
     h.send(Event::Text("keep".into()));
-    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    h.frame(tap(shift, Key::C, None), vec![]);
-    let insert = cfg!(windows).then_some(Event::Copy);
-    h.frame(tap(Modifiers::CTRL, Key::Insert, insert), vec![]);
+    h.frame(tap(copy, Key::C, None), vec![]);
+    h.frame(tap(CTRL, Key::Insert, None), vec![]);
     h.send(Event::Text("ing".into()));
     h.wait("the line being typed", |t| {
         t.display.text().trim_end().ends_with("> keeping")
@@ -921,7 +1058,7 @@ fn desktop_pty_links() {
                 return;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < pirogue::PATIENCE,
                 "the link lookup did not answer"
             );
             std::thread::sleep(Duration::from_millis(20));

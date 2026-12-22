@@ -313,7 +313,8 @@ pirogue --apps
   a safeguard, not a sandbox: an ordinary document opens in its app, whose own
   protections apply. On Linux and macOS any file with an executable bit is refused,
   so a drive that marks every file executable, such as some exFAT or network mounts,
-  cannot open files this way.
+  cannot open files this way. There the desktop has five seconds to report a failure.
+  Files does not show one that comes later.
 - Local video previews are silent. Decoding requires trusted FFmpeg 7+ and ffprobe
   builds with the `fd` protocol. Put both tools in one folder and set
   `PIROGUE_MEDIA_DIR` to its absolute path if necessary. Pirogue checks the Scoop

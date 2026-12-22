@@ -151,7 +151,7 @@ fn isolated_review_move() {
     assert!(!token.is_empty());
     ui.click("Move file");
     let start = Instant::now();
-    while ui.view.busy() && start.elapsed() < Duration::from_secs(10) {
+    while ui.view.busy() && start.elapsed() < pirogue::PATIENCE {
         std::thread::sleep(Duration::from_millis(10));
         ui.draw(vec![]);
     }

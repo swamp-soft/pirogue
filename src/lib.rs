@@ -25,6 +25,12 @@ pub mod themes;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+/// How long a test waits for something that must happen. Only a defect lasts this long. A machine
+/// busy with other work can hold a program back for tens of seconds, and a shorter limit would
+/// report that as a failure.
+#[doc(hidden)]
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Restrict optional library resolution to system DLLs before initializing
 /// graphics, shell integration, terminal services or a COM apartment.
 pub fn initialize_process() -> std::io::Result<()> {

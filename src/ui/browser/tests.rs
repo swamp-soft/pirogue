@@ -82,7 +82,7 @@ impl Harness {
         let start = Instant::now();
         while !done(&self.files) {
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < pirogue::PATIENCE,
                 "timed out waiting for {what}"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -137,6 +137,17 @@ fn keys_select_rows_and_delete_reviews_only_the_picked_files() {
     h.until("the re-sort", |f| f.sorting.is_none());
     assert_eq!(h.files.selection.len(), 3);
 
+    // Shift+Delete is not Delete, even when a slow frame brings the whole shortcut at once.
+    let quick = |pressed| Event::Key {
+        key: Key::Delete,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    h.draw(vec![quick(true), quick(false)]);
+    assert!(!h.files.review.active());
+
     h.key(Key::Delete, Modifiers::NONE);
     h.until("the review", |f| f.review.planned().is_some());
     let plan = h.files.review.planned().unwrap();
@@ -169,6 +180,31 @@ fn delete_on_a_folder_alone_explains_instead_of_reviewing() {
             .as_deref()
             .is_some_and(|e| e.starts_with("Folders can't be moved from Files yet"))
     );
+}
+
+#[test]
+fn every_item_that_could_not_be_opened_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    // Refused before the platform sees them, so nothing starts here.
+    for name in ["one.bat", "two.bat"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    let mut h = Harness::new(&dir);
+    // The second starts while the first may still be on its way.
+    h.files.hand_off(Handoff::Open, dir.join("one.bat"));
+    h.files.hand_off(Handoff::Open, dir.join("two.bat"));
+    h.until("both answers", |b| !b.handing_off());
+    let error = h.files.error.clone().unwrap();
+    let mut lines: Vec<_> = error.lines().collect();
+    lines.sort();
+    assert_eq!(lines.len(), 2, "{error}");
+    for (line, name) in lines.iter().zip(["one.bat", "two.bat"]) {
+        assert!(
+            line.starts_with(&format!("{name}: Pirogue does not start")),
+            "{error}"
+        );
+    }
 }
 
 #[test]
