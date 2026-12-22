@@ -97,6 +97,9 @@ impl Tab {
     /// Handle the event at `at` among the frame's `events`. A clipboard event comes directly
     /// after the key press that caused it, as `ui::shortcuts` arranges.
     fn keys(&mut self, ctx: &egui::Context, events: &[Event], at: usize) {
+        if self.composer.holds(&events[at]) {
+            return;
+        }
         match &events[at] {
             Event::Key {
                 key,
@@ -440,6 +443,15 @@ impl Tab {
                     ui.close();
                 }
                 if self.monitor.is_none() {
+                    let compose = if cfg!(target_os = "macos") {
+                        "Compose…    ⌘⇧Enter"
+                    } else {
+                        "Compose…    Ctrl+Shift+Enter"
+                    };
+                    if ui.button(compose).clicked() {
+                        self.compose();
+                        ui.close();
+                    }
                     if ui.button("Paste image    Ctrl+Shift+I").clicked() {
                         self.request(ui.ctx(), Mode::Image);
                         ui.close();

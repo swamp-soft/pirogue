@@ -144,6 +144,7 @@ fn desktop_pty_close_review_on_other_pages_and_terminal() {
             shot: None,
             qa_overlay: None,
             qa_close: false,
+            qa_compose: false,
             size: [560., 420.],
             native_frame: false,
             osc52: true,

@@ -51,6 +51,7 @@ impl Options {
             shot: None,
             qa_overlay: None,
             qa_close: false,
+            qa_compose: false,
             size: [1360., 850.],
             position: None,
             maximized: false,
@@ -93,6 +94,7 @@ pub struct Options {
     shot: Option<PathBuf>,
     qa_overlay: Option<ui::Overlay>,
     qa_close: bool,
+    qa_compose: bool,
     size: [f32; 2],
     /// A remembered position on a connected monitor, in points.
     position: Option<egui::Pos2>,
@@ -244,7 +246,11 @@ fn parse() -> io::Result<Options> {
             }
             "--qa-shot" => options.shot = Some(PathBuf::from(next()?)),
             "--qa-overlay" => {
-                if options.qa_overlay.is_some() || options.qa_close || options.qa_tab {
+                if options.qa_overlay.is_some()
+                    || options.qa_close
+                    || options.qa_tab
+                    || options.qa_compose
+                {
                     return Err(invalid("Choose only one --qa-overlay"));
                 }
                 match next()?.to_str() {
@@ -252,9 +258,10 @@ fn parse() -> io::Result<Options> {
                     Some("themes") => options.qa_overlay = Some(ui::Overlay::Theme),
                     Some("close") => options.qa_close = true,
                     Some("tab") => options.qa_tab = true,
+                    Some("compose") => options.qa_compose = true,
                     _ => {
                         return Err(invalid(
-                            "Expected --qa-overlay commands, themes, tab or close",
+                            "Expected --qa-overlay commands, themes, tab, compose or close",
                         ));
                     }
                 }
@@ -292,12 +299,14 @@ fn parse() -> io::Result<Options> {
             "Choose a single startup page for --lanes, --lane or --workspace",
         ));
     }
-    if (options.qa_overlay.is_some() || options.qa_close || options.qa_tab)
+    if (options.qa_overlay.is_some() || options.qa_close || options.qa_tab || options.qa_compose)
         && options.shot.is_none()
     {
         return Err(invalid("--qa-overlay requires --qa-shot"));
     }
-    if (options.qa_tab || options.tab_color.is_some()) && options.page != Page::Terminal {
+    if (options.qa_tab || options.qa_compose || options.tab_color.is_some())
+        && options.page != Page::Terminal
+    {
         return Err(invalid("Tab options require the terminal page"));
     }
     if options.qa_close && options.page != Page::Terminal {

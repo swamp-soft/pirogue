@@ -790,6 +790,75 @@ fn desktop_pty_interactions() {
     h.wait("shell exit", Terminal::exited);
 }
 
+/// The composer keeps keys from the program, inserts without pressing Enter
+/// and returns focus to the terminal.
+#[test]
+#[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]
+fn desktop_pty_compose() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(dir.path());
+    h.wait("prompt", |t| t.display.text().contains(" >"));
+    // Ctrl (Cmd on a Mac) as the platform reports it, with or without Shift.
+    let command = |shift| Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        command: true,
+        shift,
+        ..Modifiers::NONE
+    };
+    let press = |modifiers, pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let key = |modifiers| press(modifiers, true);
+    h.send(key(command(true)));
+    assert!(
+        h.tabs.tabs[0].composer.open,
+        "the shortcut opens the composer"
+    );
+    // Until Enter comes up, egui reports it again as a repeat, which never inserts.
+    h.send(press(command(true), false));
+    assert!(h.tabs.modal(), "terminal keys stop while composing");
+    for _ in 0..3 {
+        h.send(Event::PointerMoved(Pos2::new(5., 5.)));
+    }
+    h.send(Event::Text("echo composed''-text".into()));
+    // Typing went to the editor, not the program.
+    assert_eq!(h.tabs.tabs[0].composer.text, "echo composed''-text");
+    assert!(!h.tabs.tabs[0].term.display.text().contains("composed"));
+    h.send(key(command(false)));
+    assert!(!h.tabs.tabs[0].composer.open);
+    h.wait("inserted text", |t| {
+        t.display.text().contains("echo composed''-text")
+    });
+    // Ctrl+Enter is still held: egui reports its auto-repeat, which must not
+    // reach the program as Enter, with or without Ctrl, until it comes up.
+    h.send(key(command(false)));
+    h.send(key(Modifiers::NONE));
+    h.send(press(Modifiers::NONE, false));
+    // Inserting never presses Enter, and the draft went to the program once:
+    // text typed now, with focus back in the terminal, ends the same line.
+    // The shell reads input in order, so an Enter sent before it would have
+    // run the command and put this text on a new prompt.
+    h.send(Event::Text(" marker".into()));
+    h.wait("the draft and the marker on one input line", |t| {
+        t.display
+            .text()
+            .lines()
+            .any(|l| l.trim_end().ends_with(" > echo composed''-text marker"))
+    });
+    h.send(enter());
+    h.wait("command output", |t| {
+        t.display
+            .text()
+            .lines()
+            .any(|l| l.trim() == "composed-text marker")
+    });
+}
+
 /// Use an owned fixture and real PTY. The system clipboard is never touched.
 #[test]
 #[ignore = "requires an absolute PIROGUE_TEST_CLI path to a trusted piro executable"]

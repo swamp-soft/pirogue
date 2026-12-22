@@ -69,7 +69,8 @@ word before the cursor, and Alt+D the word after it. Ctrl+Backspace and
 Ctrl+Delete also delete a word, except that most macOS and Linux terminals
 send Ctrl+Backspace as Ctrl+H, a plain backspace. On Windows a Pirogue tab
 sends Ctrl+H as Ctrl+Backspace, so it deletes a word too. Ctrl+U and Ctrl+K delete
-to the start or end of the line.
+to the start or end of the line. To select and rewrite longer text with the
+mouse, use the [composer](#composing-input) in the desktop.
 
 The prompt remembers the folders you enter with `cd`. When the words after
 `cd` do not name a folder, Piro goes to the remembered folder whose path
@@ -161,6 +162,7 @@ anything; network paths, other URL schemes and links to files are ignored.
 | Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
 | Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |
+| Ctrl+Shift+Enter | [Compose](#composing-input) input in a text editor, starting from the highlighted text |
 | Shift+Enter | Start a new line in programs with multiline input, such as Claude Code, Codex and PowerShell on Windows |
 | Shift+drag | Select text while a terminal application captures the mouse |
 | Ctrl+click a path (Cmd+click on a Mac) | Open the file or folder in Files, at its line when the text ends in `:LINE` |
@@ -246,6 +248,26 @@ To keep a copy, run `piro paste-image capture.png` or `paste-image capture.png`
 inside Piro. The destination must be new. This also works when a different
 terminal hosting `piro shell` intercepts Ctrl+V. On Linux, clipboard support
 requires X11 or a compatible Wayland data-control session.
+
+### Composing input
+
+Programs own the line you are typing, so a terminal cannot let you select
+and rewrite it with the mouse. The composer can. Press **Ctrl+Shift+Enter**
+(⌘⇧Enter on a Mac) or right-click and choose **Compose…** to open a text
+editor with selection, undo and several lines. On a terminal page that
+shortcut opens the composer instead of reaching the program. Highlighted
+terminal text starts the draft, so you can quote an error or earlier output.
+Press **Ctrl+Enter** (⌘Enter) or the **Insert** button to type the text into
+the program. Inserting never presses Enter, even while you hold the keys
+down. Review it there, then press Enter yourself.
+
+Esc closes the composer and keeps the draft for that tab. If the program
+ends first, the draft stays in the composer to copy, and nothing more can
+be inserted. Programs that turn on bracketed paste receive several lines
+as one paste. Others, such as the Piro prompt and Command Prompt, read
+each line break as Enter. The composer checks the program's current mode
+and warns before you insert several lines into those. The editor holds
+65,536 characters. Paste larger text into the terminal instead.
 
 ### Terminal text
 

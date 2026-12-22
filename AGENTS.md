@@ -125,7 +125,10 @@ Opt-in tests require extra resources. Select each explicitly.
   selection, copy, scrolling and resizing in a private egui context.
   Run `cargo test --locked --bin pirogue desktop_pty_image -- --ignored`
   with the same CLI for a quoted PNG, preview, cleanup and focus checks.
-  Both tests use an owned fixture. Never overwrite a user's clipboard for
+  `desktop_pty_compose` checks that the composer keeps keys from the program,
+  inserts without pressing Enter and returns focus. Capture it with
+  `--qa-overlay compose`.
+  These tests use an owned fixture. Never overwrite a user's clipboard for
   QA. Use a private display server or an isolated Windows window station
   when exercising OS clipboard providers. A second Windows desktop alone
   shares its window station's clipboard.
