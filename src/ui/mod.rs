@@ -13,6 +13,7 @@ mod palette;
 pub(crate) mod restart;
 pub(crate) use monitor::Monitor;
 pub(crate) mod saved;
+pub(crate) mod shortcuts;
 mod storage;
 pub mod style;
 mod term;
@@ -137,8 +138,7 @@ impl Workbench {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: crate::Options) -> Self {
         let ctx = &cc.egui_ctx;
         chrome::install(cc, opts.native_frame);
-        #[cfg(windows)]
-        term::paste_key::install(cc);
+        ctx.add_plugin(shortcuts::Shortcuts::native());
         style::fonts(ctx);
         opts.theme.apply(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -789,17 +789,6 @@ impl Workbench {
         self.terminals.confirm_close(ctx, p, busy);
         if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
             self.page = Page::Terminal;
-        }
-        #[cfg(windows)]
-        if ctx.viewport_id() == egui::ViewportId::ROOT {
-            term::paste_key::publish(
-                if self.page == Page::Terminal && self.overlay.is_none() && !self.terminals.modal()
-                {
-                    self.terminals.paste_target()
-                } else {
-                    None
-                },
-            );
         }
         #[cfg(target_arch = "wasm32")]
         self.terminals.pump(ctx, p);

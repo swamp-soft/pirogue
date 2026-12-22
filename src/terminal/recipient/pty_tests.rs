@@ -83,7 +83,7 @@ fn wait(term: &mut Terminal, needle: &str) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(8) && !exited,
+            start.elapsed() < crate::PATIENCE && !exited,
             "missing {needle}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -137,7 +137,7 @@ fn native_agent_key_delivery() {
         // before the temporary directory is dropped.
         term.type_bytes(b"q".to_vec());
         let start = Instant::now();
-        while !term.exited() && start.elapsed() < Duration::from_secs(10) {
+        while !term.exited() && start.elapsed() < crate::PATIENCE {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(term.exited(), "the child did not exit");

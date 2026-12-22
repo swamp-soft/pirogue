@@ -27,6 +27,9 @@ test documents to source control.
 - `src/shell/` passes argument tokens to native programs. Keep the system shell
   opt-in. `src/terminal/` owns PTYs, grid state, mouse and key encoding.
   `src/terminal/clipboard.rs` reads clipboard images only after a user gesture.
+  `src/ui/shortcuts.rs` reports a clipboard shortcut as its key press and then
+  the clipboard event, on every system. Terminals act on the key, text fields
+  on the event.
   `recipient.rs` follows the child process of the selected PTY. Never infer
   paste destinations from titles or terminal text. Keep image files local
   to their originating tab and send only the key to a recognized client.

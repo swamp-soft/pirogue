@@ -215,13 +215,6 @@ impl Request {
         }
     }
 
-    /// This checks format flags only. Never open the clipboard on the UI thread.
-    #[cfg(windows)]
-    pub fn image_shortcut() -> Option<Self> {
-        let request = Self::new(Mode::MissingImage);
-        (!platform::has_text() && platform::has_image()).then_some(request)
-    }
-
     pub fn check(self) -> io::Result<()> {
         #[cfg(windows)]
         if self.sequence != clipboard_win::seq_num() {

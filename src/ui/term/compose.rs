@@ -48,10 +48,8 @@ pub(super) struct Composer {
     pub(super) open: bool,
     focus: bool,
     error: Option<String>,
-    /// The key that closed the editor, while it may still be held. Its
-    /// auto-repeat belongs to that gesture and must not reach the program:
-    /// a held Ctrl+Enter would otherwise run the line it just inserted.
-    pub(super) held: Option<Key>,
+    /// The key that closed the editor, while it may still be held.
+    held: Option<Key>,
 }
 
 impl Composer {
@@ -89,6 +87,29 @@ impl Composer {
         }
         self.text.push_str(&s);
         true
+    }
+
+    /// Whether this is the auto-repeat of the key that closed the editor. It
+    /// belongs to that gesture and must not reach the program: a held
+    /// Ctrl+Enter would otherwise run the line it just inserted. A release or
+    /// a fresh press ends the hold.
+    pub(super) fn holds(&mut self, event: &egui::Event) -> bool {
+        let egui::Event::Key {
+            key,
+            pressed,
+            repeat,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        if self.held != Some(*key) {
+            return false;
+        }
+        if !(*pressed && *repeat) {
+            self.held = None;
+        }
+        self.held.is_some()
     }
 
     /// Draw the editor. Returns the checked text when the user inserts it.
