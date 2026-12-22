@@ -573,9 +573,7 @@ impl Windows {
             if let Some(target) = self.live[index].app.restart.take() {
                 self.request_restart(ctx, target, index);
             }
-            if id == ROOT {
-                self.laid_out(ctx);
-            }
+            self.laid_out(ctx);
         }
         let app = &mut self.live[index].app;
         if app.close_permitted {

@@ -8,7 +8,7 @@ use crate::ui::{
     term::handoff::{Departure, Resumed, resume_runs},
     widgets as w,
 };
-use eframe::egui::{Context, Event};
+use eframe::egui::{Context, Event, ViewportId};
 use pirogue::{
     files::{clean, invalid},
     job::Job,
@@ -21,15 +21,14 @@ use std::{
 };
 
 /// The new Pirogue until it owns everything it was handed: it confirms once
-/// its first frame is painted, then waits for the old Pirogue to exit before
+/// every window has painted, then waits for the old Pirogue to exit before
 /// it starts any session, owns any screenshot or takes back lane runs and the
 /// launch socket. Until the old Pirogue exits it could still resume every
 /// session, after a timeout of its own, so nothing here may touch them.
 pub(super) struct Arrival {
     /// The old Pirogue until it has exited. The sessions run here after that.
     source: Option<Source>,
-    /// The number of the root window's first frame, once it was laid out.
-    first: Option<u64>,
+    painted: Painted,
     /// When this Pirogue confirmed.
     confirmed: Option<Instant>,
     /// Lane runs to take back once the old Pirogue has exited.
@@ -40,6 +39,37 @@ pub(super) struct Arrival {
     takeover: Option<crate::launch::Takeover>,
     /// When to stop waiting for the launch lock: another instance took it.
     deadline: Option<Instant>,
+}
+
+/// Which windows have painted: the number of each one's first frame, once it
+/// was laid out. eframe paints a frame after its ui pass returns and ends the
+/// app if that fails, so a later frame number means the first one is painted.
+#[derive(Default)]
+struct Painted(Vec<(ViewportId, u64)>);
+
+impl Painted {
+    /// Note the current window's first frame.
+    fn laid_out(&mut self, ctx: &Context) {
+        let id = ctx.viewport_id();
+        if !self.0.iter().any(|(w, _)| *w == id) {
+            self.0.push((id, ctx.cumulative_frame_nr()));
+        }
+    }
+
+    /// A minimized window is never painted, so once another one has been,
+    /// it is not waited for.
+    fn all(&self, ctx: &Context, mut windows: impl Iterator<Item = ViewportId>) -> bool {
+        // A frame can take several passes, and each one gets here.
+        let painted = |id: ViewportId| {
+            self.0
+                .iter()
+                .any(|&(w, first)| w == id && ctx.cumulative_frame_nr_for(id) > first)
+        };
+        let hidden = |id: ViewportId| {
+            ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.minimized)) == Some(true)
+        };
+        self.0.iter().any(|&(id, _)| painted(id)) && windows.all(|id| painted(id) || hidden(id))
+    }
 }
 
 /// How often to look for the old Pirogue's exit, or for the launch lock.
@@ -112,7 +142,7 @@ pub(super) fn overlay(ctx: &Context, theme: Theme, message: &str) {
 /// Ask every window for a frame. The root is always among them: it runs
 /// `App::logic`, which polls even when nothing is painted.
 fn repaint(ctx: &Context, live: &[Window], after: Duration) {
-    for id in live.iter().map(|w| w.id).chain([egui::ViewportId::ROOT]) {
+    for id in live.iter().map(|w| w.id).chain([ViewportId::ROOT]) {
         ctx.request_repaint_after_for(after, id);
     }
 }
@@ -259,20 +289,16 @@ impl Windows {
         }
     }
 
-    /// Note the root window's first frame. eframe paints it after this
-    /// returns, so `settle` confirms from the frame after it.
+    /// Note the current window's first frame. `settle` asks for the next one.
     pub(super) fn laid_out(&mut self, ctx: &Context) {
-        if let Some(arrival) = self.arrival.as_mut()
-            && arrival.first.is_none()
-        {
-            arrival.first = Some(ctx.cumulative_frame_nr());
-            ctx.request_repaint();
+        if let Some(arrival) = self.arrival.as_mut() {
+            arrival.painted.laid_out(ctx);
         }
     }
 
-    /// Confirm once the first frame is painted, so a build that cannot paint
-    /// is refused while the old Pirogue can still resume. Then wait for the
-    /// old Pirogue to exit and take everything over. This runs from
+    /// Confirm once every window has painted, so a build that cannot open or
+    /// paint one is refused while the old Pirogue can still resume. Then wait
+    /// for the old Pirogue to exit and take everything over. This runs from
     /// `App::logic`, which eframe calls even when a late redraw skips the ui
     /// pass. Nothing here blocks.
     pub(super) fn settle(&mut self, ctx: &Context) {
@@ -282,8 +308,8 @@ impl Windows {
         let mut finished = None;
         if let Some(source) = &arrival.source {
             if arrival.confirmed.is_none() {
-                // A frame can take several passes, and each one runs this.
-                if arrival.first.is_none_or(|f| ctx.cumulative_frame_nr() <= f) {
+                if !arrival.painted.all(ctx, self.live.iter().map(|w| w.id)) {
+                    repaint(ctx, &self.live, POLL);
                     return;
                 }
                 restart::confirm(source);
@@ -423,7 +449,7 @@ impl Desktop {
             }
             state.arrival = Some(Arrival {
                 source: Some(source),
-                first: None,
+                painted: Painted::default(),
                 confirmed: None,
                 runs: Some(runs),
                 lanes: None,
@@ -443,5 +469,75 @@ impl Window {
         app.capture = plan.shot.map(crate::ui::Capture::new);
         let palette = app.theme.paint().palette();
         app.terminals.arrive(plan.tabs, plan.layout, palette)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{RawInput, ViewportInfo};
+
+    /// Run one frame of a window, in as many passes as asked.
+    fn frame(ctx: &Context, id: ViewportId, passes: usize, mut each: impl FnMut(&Context)) {
+        ctx.options_mut(|o| o.max_passes = passes.try_into().unwrap());
+        let mut input = RawInput {
+            viewport_id: id,
+            ..Default::default()
+        };
+        input.viewports.insert(id, ViewportInfo::default());
+        let mut left = passes;
+        let _ = crate::ui::style::headless(ctx, input, |ui| {
+            left -= 1;
+            if left > 0 {
+                ui.ctx().request_discard("another pass");
+            }
+            each(ui.ctx());
+        });
+        assert_eq!(left, 0);
+    }
+
+    fn minimized(ctx: &Context, id: ViewportId) {
+        let mut input = RawInput::default();
+        input.viewports.entry(id).or_default().minimized = Some(true);
+        let _ = ctx.run_logic(&input, |_| {});
+    }
+
+    #[test]
+    fn a_restart_waits_until_every_window_has_painted() {
+        let ctx = Context::default();
+        let (root, second) = (ViewportId::ROOT, ViewportId::from_hash_of("second"));
+        let mut painted = Painted::default();
+        let all = |painted: &Painted, ctx: &Context| painted.all(ctx, [root, second].into_iter());
+        assert!(!all(&painted, &ctx));
+
+        // A frame is painted after its last pass.
+        frame(&ctx, root, 2, |ctx| {
+            painted.laid_out(ctx);
+            assert!(!painted.all(ctx, [root].into_iter()));
+        });
+        assert!(painted.all(&ctx, [root].into_iter()));
+        assert!(!all(&painted, &ctx), "The second window never painted");
+
+        frame(&ctx, second, 1, |ctx| {
+            painted.laid_out(ctx);
+            assert!(!all(&painted, ctx));
+        });
+        assert!(all(&painted, &ctx));
+    }
+
+    #[test]
+    fn a_restart_does_not_wait_for_a_minimized_window_to_paint() {
+        let ctx = Context::default();
+        let (root, second) = (ViewportId::ROOT, ViewportId::from_hash_of("second"));
+        let mut painted = Painted::default();
+        minimized(&ctx, second);
+        assert!(
+            !painted.all(&ctx, [second].into_iter()),
+            "Nothing has shown that this build can paint"
+        );
+        frame(&ctx, root, 1, |ctx| painted.laid_out(ctx));
+        assert!(!painted.all(&ctx, [root, second].into_iter()));
+        minimized(&ctx, second);
+        assert!(painted.all(&ctx, [root, second].into_iter()));
     }
 }
