@@ -52,7 +52,11 @@ impl<'a> Harness<'a> {
     ) -> Self {
         pirogue::initialize_process().unwrap();
         let ctx = Context::default();
-        ctx.add_plugin(Shortcuts(if FROM_WINIT { Reported::Events } else { KEYS }));
+        ctx.add_plugin(Shortcuts::new(if FROM_WINIT {
+            Reported::Events
+        } else {
+            KEYS
+        }));
         style::fonts(&ctx);
         Theme::BAYOU.apply(&ctx);
         let mut tabs = Tabs::new_in(&ctx, Profile::Piro, ctx.viewport_id(), osc52);
@@ -213,7 +217,7 @@ fn shortcuts_reach_the_program_as_pressed() {
         // A Mac reports Ctrl+C as a key of its own.
         h.ctx.set_os(egui::os::OperatingSystem::Windows);
         h.ctx.with_plugin(|s: &mut Shortcuts| {
-            s.0 = if events { Reported::Events } else { KEYS };
+            *s = Shortcuts::new(if events { Reported::Events } else { KEYS });
         });
         h.wait("raw input", |t| t.display.text().contains("ready"));
         let copy = events.then_some(Event::Copy);
@@ -265,7 +269,7 @@ fn a_held_ctrl_c_copies_and_does_not_interrupt() {
         let mut h = raw_program(dir.path(), script);
         h.ctx.set_os(egui::os::OperatingSystem::Windows);
         h.ctx.with_plugin(|s: &mut Shortcuts| {
-            s.0 = if events { Reported::Events } else { KEYS };
+            *s = Shortcuts::new(if events { Reported::Events } else { KEYS });
         });
         h.wait("raw input", |t| t.display.text().contains("ready"));
         let press = || match events {
@@ -297,8 +301,35 @@ fn a_held_ctrl_c_copies_and_does_not_interrupt() {
     }
 }
 
+/// Ctrl+C repeats while it is held, but only where its first press interrupted. The one that went
+/// to a dialog, or to another tab or window, was not meant for this program.
+#[cfg(unix)]
+#[test]
+fn a_held_ctrl_c_interrupts_only_where_it_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "printf ready; dd bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' '";
+    let mut h = raw_program(dir.path(), script);
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    h.ctx
+        .with_plugin(|s: &mut Shortcuts| *s = Shortcuts::new(KEYS));
+    h.wait("raw input", |t| t.display.text().contains("ready"));
+    h.send(Event::ModifiersChanged(CTRL));
+    for _ in 0..2 {
+        h.send(key(Key::C, CTRL, true));
+    }
+    // Its tab is out of sight for a while, and the key still held afterward.
+    h.tabs.hidden();
+    h.send(key(Key::C, CTRL, true));
+    h.send(key(Key::C, CTRL, false));
+    h.send(Event::ModifiersChanged(Modifiers::NONE));
+    h.send(Event::Text("x".into()));
+    h.send(Event::ModifiersChanged(CTRL));
+    h.send(key(Key::C, CTRL, true));
+    h.wait("the keys", |t| t.display.text().contains("03037803"));
+}
+
 /// A clipboard that holds only a screenshot has no text to report, so the key alone must start
-/// the paste. A tab that refuses pastes says so before anything reads the clipboard.
+/// the paste. This tab refuses pastes, and says so each time it is asked for one.
 #[test]
 fn a_paste_key_without_text_still_asks_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,12 +346,13 @@ fn a_paste_key_without_text_still_asks_once() {
         let error = h.tabs.tabs[0].error.take();
         error.is_some_and(|e| e.contains("shell tab"))
     };
+    const NONE: Modifiers = Modifiers::NONE;
     let shift = Modifiers::SHIFT;
     for frame in [
         tap(CTRL, Key::V, None),
         tap(CTRL | shift, Key::V, None),
         tap(shift, Key::Insert, None),
-        tap(Modifiers::NONE, Key::Paste, None),
+        tap(NONE, Key::Paste, None),
     ] {
         h.frame(frame.clone(), vec![]);
         assert!(asked(&mut h), "{frame:?}");
@@ -334,12 +366,61 @@ fn a_paste_key_without_text_still_asks_once() {
     // egui-winit took the press, and only the release is left.
     h.send(key(Key::V, CTRL, false));
     assert_eq!(asked(&mut h), FROM_WINIT);
+    // Or it reported the image instead of the press. The release has nothing to add.
+    for (k, held) in [(Key::V, CTRL), (Key::Insert, shift), (Key::Paste, NONE)] {
+        h.send(Event::ModifiersChanged(held));
+        h.send(Event::PasteImage(Arc::default()));
+        assert_eq!(asked(&mut h), FROM_WINIT, "{k:?}");
+        h.send(Event::PasteImage(Arc::default()));
+        assert!(!asked(&mut h), "a held {k:?} asked again");
+        h.send(key(k, held, false));
+        assert!(!asked(&mut h), "{k:?}");
+    }
+    // This one only copies.
+    h.frame(tap(CTRL | shift, Key::Insert, None), vec![]);
+    assert!(!asked(&mut h));
+    // An image pasted with another key doesn't hide a later press of V.
+    h.send(key(Key::V, CTRL, false));
+    assert_eq!(asked(&mut h), FROM_WINIT);
     // Text comes with the key, so nothing else looks at the clipboard.
     h.tabs.tabs[0].monitor = None;
+    let text = Reported::Keys(|_| Ok("text".into()));
     h.ctx
-        .with_plugin(|s: &mut Shortcuts| s.0 = Reported::Keys(|_| Ok("text".into())));
+        .with_plugin(|s: &mut Shortcuts| *s = Shortcuts::new(text));
     h.frame(tap(CTRL, Key::V, None), vec![]);
     assert!(!h.tabs.status(true).contains("canceled"));
+}
+
+/// A held paste key repeats while the image that its press asked for is still being read.
+#[test]
+fn a_held_paste_key_does_not_cancel_its_own_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let mut h = raw_program(dir.path(), "cat");
+    #[cfg(windows)]
+    let mut h = {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        Harness::program(dir.path(), &system.join("cmd.exe"), vec!["/d".into()])
+    };
+    h.ctx
+        .with_plugin(|s: &mut Shortcuts| *s = Shortcuts::new(KEYS));
+    let shift = Modifiers::SHIFT;
+    for (k, held) in [(Key::V, CTRL), (Key::V, CTRL | shift), (Key::Insert, shift)] {
+        h.send(Event::ModifiersChanged(held));
+        // The press, without the clipboard it would have read.
+        h.ctx.input_mut(|i| i.keys_down.insert(k));
+        let reading = h.tabs.tabs[0].clipboard.wait_forever();
+        for repeat in [key(k, held, true), Event::PasteImage(Arc::default())] {
+            h.tabs.tabs[0].clipboard.key.arrived();
+            h.send(repeat.clone());
+            assert!(!reading.stopped(), "{repeat:?}");
+        }
+        h.send(key(k, held, false));
+        assert!(!reading.stopped(), "{k:?} let go");
+        // Any other key gives it up.
+        h.frame(tap(Modifiers::NONE, Key::A, None), vec![]);
+        assert!(reading.stopped());
+    }
 }
 
 /// Text copied to the clipboard by every frame until the status bar reports a clipboard event.

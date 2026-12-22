@@ -145,6 +145,20 @@ impl Flow {
         self.key = Default::default();
     }
 
+    /// Start a read that never ends, and return what stops it.
+    #[cfg(test)]
+    pub(super) fn wait_forever(&mut self) -> pirogue::job::Control {
+        let job = Job::start("paste", |ctl| {
+            while !ctl.stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(std::io::ErrorKind::Interrupted.into())
+        });
+        let control = job.control.clone();
+        self.job = Some(job);
+        control
+    }
+
     pub(super) fn typing(&mut self) {
         if self.job.take().is_some() {
             self.notice = Some((Instant::now(), "Paste canceled by new input".into()));

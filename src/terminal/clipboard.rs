@@ -145,7 +145,8 @@ pub fn write_text(text: &str, control: &Control) -> io::Result<()> {
     platform::write_text(text, control)
 }
 
-/// Clipboard text for a program's read request that the user allowed. Run it off the UI thread.
+/// Clipboard text for a paste shortcut, or for a program's read request that the user allowed.
+/// Run it off the UI thread.
 pub fn read_text(ctl: &Control) -> io::Result<String> {
     ctl.check()?;
     let Content::Text(text) = platform::read(Request::new(Mode::Text), false)? else {
