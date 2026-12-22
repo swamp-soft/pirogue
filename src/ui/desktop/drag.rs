@@ -1,7 +1,10 @@
 //! One in-app gesture. Coordinates move through desktop pixels so source
 //! and destination can use different display scales and negative origins.
 use super::{Context, Id, Page, Pos2, Windows, egui, minimized};
-use crate::ui::style::{mix, strong};
+use crate::ui::{
+    saved::Spot,
+    style::{mix, strong},
+};
 #[cfg(test)]
 use egui::pos2;
 use egui::{Rect, Stroke, StrokeKind, vec2};
@@ -42,7 +45,7 @@ impl Bounds {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
-    New(Option<Pos2>),
+    New(Option<Spot>),
     Window(Id, usize),
 }
 
@@ -98,7 +101,10 @@ impl Windows {
             .max_by_key(|w| w.front)
         else {
             let gap = origin.pixels.distance_to_pos(p) / origin.scale;
-            return (gap > 26.).then_some(Target::New(Some(p / origin.scale - vec2(90., 68.))));
+            return (gap > 26.).then_some(Target::New(Some(Spot {
+                corner: p / origin.scale - vec2(90., 68.),
+                scale: origin.scale,
+            })));
         };
         if w.id == source.id {
             return same();

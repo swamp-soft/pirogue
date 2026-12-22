@@ -436,7 +436,7 @@ impl Desktop {
             state.persist = manifest.persist;
             state.live[0].adopt(first).unwrap_or_else(|e| refuse(e));
             for plan in plans {
-                let Some(index) = state.spawn(&cc.egui_ctx, plan.options(), plan.position()) else {
+                let Some(index) = state.spawn(&cc.egui_ctx, plan.options()) else {
                     refuse(invalid("Too many windows to restore"))
                 };
                 if plan.maximized {

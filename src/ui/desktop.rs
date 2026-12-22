@@ -6,7 +6,9 @@ mod drag;
 mod restart;
 #[cfg(test)]
 mod tests;
-use super::{Page, Workbench, app_icon, chrome, style::Theme, term::transfer::Request};
+use super::{
+    Page, Workbench, app_icon, chrome, saved::Spot, style::Theme, term::transfer::Request,
+};
 use crate::Options;
 use eframe::App as _;
 use eframe::{
@@ -204,7 +206,7 @@ impl Windows {
     fn index(&self, id: Id) -> Option<usize> {
         self.live.iter().position(|w| w.id == id)
     }
-    fn spawn(&mut self, ctx: &Context, options: Options, position: Option<Pos2>) -> Option<usize> {
+    fn spawn(&mut self, ctx: &Context, options: Options) -> Option<usize> {
         if self.live.len() >= MAX_WINDOWS {
             return None;
         }
@@ -227,8 +229,8 @@ impl Windows {
             .with_min_inner_size([560., 420.])
             .with_drag_and_drop(true)
             .with_active(true);
-        if let Some(pos) = position {
-            builder = builder.with_position(pos);
+        if let Some(spot) = options.position {
+            builder = builder.with_position(spot.corner);
         }
         let app = Workbench::window(ctx, options, id);
         self.focus_order += 1;
@@ -246,7 +248,7 @@ impl Windows {
         ctx.request_repaint_of(ROOT);
         Some(self.live.len() - 1)
     }
-    fn sibling(&mut self, ctx: &Context, from: usize, position: Option<Pos2>) -> Option<usize> {
+    fn sibling(&mut self, ctx: &Context, from: usize, position: Option<Spot>) -> Option<usize> {
         if cfg!(target_arch = "wasm32") {
             self.live[from]
                 .app
@@ -262,7 +264,8 @@ impl Windows {
         if let Some(b) = source.bounds {
             options.size = b.size();
         }
-        let window = self.spawn(ctx, options, position);
+        options.position = position;
+        let window = self.spawn(ctx, options);
         if window.is_none() {
             self.live[from]
                 .app
@@ -393,7 +396,11 @@ impl Windows {
                 .iter_mut()
                 .max_by_key(|w| w.front)
                 .expect("another window is live");
-            let info = ctx.input(|i| i.raw.viewports.get(&promoted.id).cloned());
+            let (info, scale) = ctx.input(|i| {
+                let windows = &i.raw.viewports;
+                let scale = windows.get(&ROOT).and_then(|v| v.native_pixels_per_point);
+                (windows.get(&promoted.id).cloned(), scale.unwrap_or(1.))
+            });
             let previous = promoted.id;
             promoted.app.terminals.reparent(ROOT);
             promoted.id = ROOT;
@@ -412,7 +419,12 @@ impl Windows {
             ));
             if let Some(info) = info {
                 if let Some(r) = info.outer_rect.or(info.inner_rect) {
-                    ctx.send_viewport_cmd(Cmd::OuterPosition(r.min));
+                    // The root window may be on a display with another scale.
+                    let spot = Spot {
+                        corner: r.min,
+                        scale: info.native_pixels_per_point.unwrap_or(scale),
+                    };
+                    ctx.send_viewport_cmd(Cmd::OuterPosition(spot.at(scale)));
                 }
                 if let Some(r) = info.inner_rect.filter(|r| r.is_positive()) {
                     ctx.send_viewport_cmd(Cmd::InnerSize(r.size()));
@@ -458,7 +470,7 @@ impl Windows {
             opts.osc52 = w.app.terminals.osc52;
         }
         if opts.launch.new_window || opts.native_frame && !w.native {
-            return self.spawn(ctx, opts, None).is_some();
+            return self.spawn(ctx, opts).is_some();
         }
         let tabs = if opts.page == Page::Terminal {
             1 + usize::from(opts.split.is_some())

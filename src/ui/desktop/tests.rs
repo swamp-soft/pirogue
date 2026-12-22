@@ -35,7 +35,7 @@ impl Host {
     fn add(&mut self, live: bool) -> Id {
         let opts = options(&self.root, live);
         let mut state = self.desktop.state.lock().unwrap();
-        let index = state.spawn(&self.ctx, opts, None).unwrap();
+        let index = state.spawn(&self.ctx, opts).unwrap();
         let id = state.live[index].id;
         drop(state);
         self.start(id, live);
@@ -223,7 +223,11 @@ fn a_tab_is_not_dropped_into_a_minimized_window() {
         let target = state.destination(&host.ctx, 0, egui::pos2(1400., 300.));
         match target {
             Some(drag::Target::Window(id, _)) => assert!(id == second && !minimized),
-            Some(drag::Target::New(_)) => assert!(minimized),
+            Some(drag::Target::New(spot)) => {
+                let spot = spot.unwrap();
+                assert!(minimized);
+                assert_eq!((spot.corner, spot.scale), (egui::pos2(1310., 232.), 1.));
+            }
             None => panic!("There is somewhere to drop the tab"),
         }
     }
@@ -239,6 +243,39 @@ fn closing_the_first_window_leaves_the_others_alone() {
     assert_eq!(host.windows(), [2]);
     assert!(host.with(ROOT, |app| app.terminals.text().contains("ask1")));
     assert!(!host.with(ROOT, |app| app.terminals.closing()));
+}
+
+/// Its place is known in points of its own display, which can have another scale.
+#[test]
+fn a_window_that_takes_the_roots_place_stays_where_it_was() {
+    let mut host = Host::open(false);
+    let second = host.add(false);
+    let at = |left: f32, scale, close| ViewportInfo {
+        native_pixels_per_point: Some(scale),
+        inner_rect: Some(Rect::from_min_size(
+            egui::pos2(left, 100.),
+            vec2(900., 600.),
+        )),
+        outer_rect: Some(Rect::from_min_size(
+            egui::pos2(left, 100.),
+            vec2(900., 600.),
+        )),
+        ..report(false, close)
+    };
+    let out = host.draw(
+        ROOT,
+        &[(ROOT, at(0., 1., true)), (second, at(1346., 1.5, false))],
+    );
+    let place = if cfg!(target_os = "macos") {
+        egui::pos2(1346., 100.)
+    } else {
+        egui::pos2(2019., 150.)
+    };
+    assert!(out.contains(&(ROOT, Cmd::OuterPosition(place))), "{out:?}");
+    assert!(
+        out.contains(&(ROOT, Cmd::InnerSize(vec2(900., 600.)))),
+        "{out:?}"
+    );
 }
 
 #[test]

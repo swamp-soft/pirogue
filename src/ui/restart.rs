@@ -22,7 +22,6 @@ use super::{
     style::Theme,
     term::handoff::{Departure, TabLayout, TabPlan},
 };
-use eframe::egui;
 use pirogue::{
     files::{clean, invalid, regular},
     job::Job,
@@ -121,25 +120,22 @@ impl WindowPlan {
         if let Some([w, h]) = self.size.filter(|s| s.iter().all(|v| v.is_finite())) {
             options.size = [w.clamp(560., 8192.), h.clamp(420., 8192.)];
         }
-        options.position = self.position();
         options.maximized = self.maximized;
         let mut saved = Saved::default();
         for (key, value) in &self.prefs {
             saved.set(key, value);
         }
+        // Where the window was, unless that is nowhere sensible.
+        options.position = self
+            .position
+            .filter(|p| p.iter().all(|v| v.is_finite() && v.abs() < 100_000.))
+            .map(|p| saved.spot(p.into()));
         options.page = saved
             .get("page")
             .and_then(|name| Page::ALL.into_iter().find(|p| p.name() == name))
             .unwrap_or(Page::Terminal);
         options.saved = Some(saved);
         options
-    }
-
-    /// Where the window was, unless that is nowhere sensible.
-    pub(crate) fn position(&self) -> Option<egui::Pos2> {
-        self.position
-            .filter(|p| p.iter().all(|v| v.is_finite() && v.abs() < 100_000.))
-            .map(egui::Pos2::from)
     }
 
     /// Lane runs to take back once the source has exited.
@@ -949,6 +945,20 @@ mod tests {
                 tabs,
             }],
         }
+    }
+
+    #[test]
+    fn a_window_returns_to_its_place_with_the_scale_it_was_measured_at() {
+        let mut plan = manifest(None, &[]).windows.remove(0);
+        plan.position = Some([1346., 100.]);
+        plan.prefs = vec![("scale".into(), "1.5".into())];
+        let spot = plan.options().position.unwrap();
+        assert_eq!(
+            (spot.corner.x, spot.corner.y, spot.scale),
+            (1346., 100., 1.5)
+        );
+        plan.position = Some([f32::INFINITY, 0.]);
+        assert_eq!(plan.options().position, None);
     }
 
     #[test]

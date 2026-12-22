@@ -5,12 +5,12 @@
 mod launch;
 mod ui;
 
-use eframe::egui;
 use pirogue::terminal::Profile;
 use std::path::PathBuf;
 use ui::{Page, style::Theme};
 #[cfg(not(target_arch = "wasm32"))]
 use {
+    eframe::egui,
     pirogue::files::{home, invalid},
     std::io::{self, Write},
     std::process::ExitCode,
@@ -101,8 +101,8 @@ pub struct Options {
     #[cfg(windows)]
     qa_restart: Option<PathBuf>,
     size: [f32; 2],
-    /// A remembered position on a connected monitor, in points.
-    position: Option<egui::Pos2>,
+    /// Where the window opens. A remembered place is on a connected monitor.
+    position: Option<ui::saved::Spot>,
     maximized: bool,
     native_frame: bool,
     osc52: bool,
@@ -495,8 +495,8 @@ fn viewport(options: &Options) -> egui::ViewportBuilder {
         .with_min_inner_size([560., 420.])
         .with_maximized(options.maximized)
         .with_drag_and_drop(true);
-    if let Some(position) = options.position {
-        viewport = viewport.with_position(position);
+    if let Some(spot) = options.position {
+        viewport = viewport.with_position(spot.corner);
     }
     viewport
 }
