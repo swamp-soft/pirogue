@@ -1,6 +1,6 @@
 //! One in-app gesture. Coordinates move through desktop pixels so source
 //! and destination can use different display scales and negative origins.
-use super::{Context, Id, Page, Pos2, Windows, egui};
+use super::{Context, Id, Page, Pos2, Windows, egui, minimized};
 use crate::ui::style::{mix, strong};
 #[cfg(test)]
 use egui::pos2;
@@ -76,7 +76,7 @@ impl Windows {
             }
         }
     }
-    fn destination(&self, from: usize, local: Pos2) -> Option<Target> {
+    pub(super) fn destination(&self, ctx: &Context, from: usize, local: Pos2) -> Option<Target> {
         let source = &self.live[from];
         let same = || {
             let strip = &source.app.terminals.movement;
@@ -93,6 +93,8 @@ impl Windows {
             .live
             .iter()
             .filter(|w| w.bounds.is_some_and(|b| b.pixels.contains(p)))
+            // A minimized window isn't drawn, so it keeps its last bounds.
+            .filter(|w| !minimized(ctx, w.id))
             .max_by_key(|w| w.front)
         else {
             let gap = origin.pixels.distance_to_pos(p) / origin.scale;
@@ -127,7 +129,7 @@ impl Windows {
                     i.pointer.primary_released(),
                 )
             });
-            let target = pointer.and_then(|p| self.destination(index, p));
+            let target = pointer.and_then(|p| self.destination(ctx, index, p));
             if target != old || !down {
                 for t in [old, target].into_iter().flatten() {
                     if let Target::Window(w, _) = t {

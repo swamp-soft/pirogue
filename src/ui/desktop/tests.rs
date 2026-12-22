@@ -206,6 +206,29 @@ fn another_minimized_window_comes_back_to_answer_for_itself() {
     assert_eq!(host.windows(), [1, 2]);
 }
 
+#[test]
+fn a_tab_is_not_dropped_into_a_minimized_window() {
+    let mut host = Host::open(false);
+    let second = host.add(false);
+    let at = |left: f32, minimized| ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(egui::pos2(left, 0.), vec2(900., 600.))),
+        ..report(minimized, false)
+    };
+    host.draw(ROOT, &[(ROOT, at(0., false)), (second, at(1000., false))]);
+    host.draw(second, &[(ROOT, at(0., false)), (second, at(1000., false))]);
+    for minimized in [false, true] {
+        let input = host.input(ROOT, &[(second, at(1000., minimized))]);
+        let _ = host.ctx.run_logic(&input, |_| {});
+        let state = host.desktop.state.lock().unwrap();
+        let target = state.destination(&host.ctx, 0, egui::pos2(1400., 300.));
+        match target {
+            Some(drag::Target::Window(id, _)) => assert!(id == second && !minimized),
+            Some(drag::Target::New(_)) => assert!(minimized),
+            None => panic!("There is somewhere to drop the tab"),
+        }
+    }
+}
+
 /// The window that takes the root's place is drawn in the same pass, which still has the request.
 #[test]
 fn closing_the_first_window_leaves_the_others_alone() {

@@ -191,6 +191,11 @@ impl eframe::App for Desktop {
     }
 }
 
+/// Whether the system says that a window of this app is minimized.
+fn minimized(ctx: &Context, id: Id) -> bool {
+    ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.minimized)) == Some(true)
+}
+
 impl Windows {
     #[cfg(not(windows))]
     fn restarting(&self) -> bool {

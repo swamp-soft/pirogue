@@ -1,7 +1,7 @@
 //! The desktop's side of a restart: stopping and resuming every window's
 //! tabs in the old Pirogue, rebuilding the windows in the new one, and
 //! keeping input out of tabs while they are in flight. See `ui::restart`.
-use super::{Desktop, Window, Windows, egui};
+use super::{Desktop, Window, Windows, egui, minimized};
 use crate::ui::{
     restart::{self, Manifest, Restart, Source, Step, Target, WindowPlan},
     style::{Theme, sans, strong},
@@ -65,10 +65,8 @@ impl Painted {
                 .iter()
                 .any(|&(w, first)| w == id && ctx.cumulative_frame_nr_for(id) > first)
         };
-        let hidden = |id: ViewportId| {
-            ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.minimized)) == Some(true)
-        };
-        self.0.iter().any(|&(id, _)| painted(id)) && windows.all(|id| painted(id) || hidden(id))
+        self.0.iter().any(|&(id, _)| painted(id))
+            && windows.all(|id| painted(id) || minimized(ctx, id))
     }
 }
 
@@ -496,7 +494,7 @@ mod tests {
         assert_eq!(left, 0);
     }
 
-    fn minimized(ctx: &Context, id: ViewportId) {
+    fn minimize(ctx: &Context, id: ViewportId) {
         let mut input = RawInput::default();
         input.viewports.entry(id).or_default().minimized = Some(true);
         let _ = ctx.run_logic(&input, |_| {});
@@ -530,14 +528,14 @@ mod tests {
         let ctx = Context::default();
         let (root, second) = (ViewportId::ROOT, ViewportId::from_hash_of("second"));
         let mut painted = Painted::default();
-        minimized(&ctx, second);
+        minimize(&ctx, second);
         assert!(
             !painted.all(&ctx, [second].into_iter()),
             "Nothing has shown that this build can paint"
         );
         frame(&ctx, root, 1, |ctx| painted.laid_out(ctx));
         assert!(!painted.all(&ctx, [root, second].into_iter()));
-        minimized(&ctx, second);
+        minimize(&ctx, second);
         assert!(painted.all(&ctx, [root, second].into_iter()));
     }
 }
