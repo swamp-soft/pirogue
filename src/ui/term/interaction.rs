@@ -257,6 +257,21 @@ impl Tab {
                     if *pressed && (!hovered || !s.rect.contains(*pos)) {
                         continue;
                     }
+                    // Ctrl+click (Cmd+click on a Mac) on a web address opens the default
+                    // browser. Only http and https targets ever open, as one argument.
+                    if *pressed
+                        && button == 0
+                        && super::links::opens(modifiers)
+                        && let Some(url) = self.links.web_at(y, x)
+                    {
+                        let url = url.to_string();
+                        self.open_web(ui.ctx(), url);
+                        continue;
+                    }
+                    if *pressed && button == 2 {
+                        self.links.menu =
+                            super::weblinks::at(&self.term.display, y, x).map(|l| l.url);
+                    }
                     // Ctrl+click (Cmd+click on a Mac) on a resolved path opens it in Files,
                     // before any selection or report to a program that reads the mouse.
                     if *pressed
@@ -393,6 +408,26 @@ impl Tab {
         if !mouse || s.response.context_menu_opened() {
             let selected = self.term.has_selection();
             s.response.context_menu(|ui| {
+                if let Some(url) = self.links.menu.clone() {
+                    let mut shown: String = url.chars().take(64).collect();
+                    if shown.len() < url.len() {
+                        shown.push('…');
+                    }
+                    // A long user name can push the real host out of the shortened address.
+                    if let Some(host) = pirogue::terminal::address::host(&url) {
+                        ui.add(egui::Label::new(egui::RichText::new(host).strong()).truncate());
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(shown).weak()).truncate());
+                    if ui.button("Open link").on_hover_text(&url).clicked() {
+                        self.open_web(ui.ctx(), url.clone());
+                        ui.close();
+                    }
+                    if ui.button("Copy link address").clicked() {
+                        crate::ui::copy::text(ui.ctx(), url);
+                        ui.close();
+                    }
+                    ui.separator();
+                }
                 if ui
                     .add_enabled(selected, egui::Button::new("Copy selection"))
                     .clicked()

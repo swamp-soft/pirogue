@@ -141,8 +141,10 @@ File paths in any program's output, including agent tool lines such as
 are resolved against the folder of the program the tab is running (an agent or
 the shell), then the tab's starting folder. On a Mac, they resolve against the
 tab's starting folder only. Ctrl+click (Cmd+click on a Mac) opens files in the
-Files viewer and folders in Files. Links never run anything; network paths, URLs
-and links to files are ignored.
+Files viewer and folders in Files. Web addresses that start with `http://` or
+`https://` are underlined too, and Ctrl+click opens them in your default browser.
+Right-click one for **Open link** or **Copy link address**. Links never run
+anything; network paths, other URL schemes and links to files are ignored.
 
 | Shortcut | Action |
 | --- | --- |
@@ -162,6 +164,7 @@ and links to files are ignored.
 | Shift+Enter | Start a new line in programs with multiline input, such as Claude Code, Codex and PowerShell on Windows |
 | Shift+drag | Select text while a terminal application captures the mouse |
 | Ctrl+click a path (Cmd+click on a Mac) | Open the file or folder in Files, at its line when the text ends in `:LINE` |
+| Ctrl+click a web address (Cmd+click on a Mac) | Open an `http` or `https` address in your default browser |
 | Shift+Page Up / Page Down | Scroll one page |
 | Ctrl+plus / minus / 0 | Increase, decrease or reset terminal text size |
 | Ctrl+L / Ctrl+R in Files | Edit the folder path or refresh |

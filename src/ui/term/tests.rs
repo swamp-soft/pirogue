@@ -717,6 +717,52 @@ fn desktop_pty_interactions() {
         t.display.text().trim_end().ends_with('>')
     });
 
+    // Ctrl+click (Cmd+click on a Mac) on a web address asks the platform to open it,
+    // without the closing period, and starts no selection.
+    h.send(Event::Text("echo https://example.com/docs.".into()));
+    h.send(enter());
+    // The screen is full, so the next prompt scrolls it by a row. Wait for that
+    // prompt before measuring, so the click and the wheel below see a still screen.
+    let printed = |t: &Terminal| {
+        let text = t.display.text();
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .iter()
+            .position(|s| s.trim() == "https://example.com/docs.")
+            .filter(|&i| lines.get(i + 1).is_some_and(|next| next.contains(" >")))
+            .filter(|_| t.display.cursor.is_some())
+    };
+    h.wait("web address and the next prompt", |t| printed(t).is_some());
+    let row = printed(&h.tabs.tabs[0].term).unwrap();
+    let at = top + vec2(4.5 * cell.x, (row as f32 + 0.5) * cell.y);
+    let opener = Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        mac_cmd: cfg!(target_os = "macos"),
+        command: true,
+        ..Modifiers::NONE
+    };
+    h.send(Event::PointerMoved(at));
+    let mut opened = Vec::new();
+    for pressed in [true, false] {
+        let out = h.send(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: opener,
+        });
+        opened.extend(
+            out.platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::OpenUrl(open) => Some(open.url),
+                    _ => None,
+                }),
+        );
+    }
+    assert_eq!(opened, ["https://example.com/docs"]);
+    assert!(!h.tabs.tabs[0].term.has_selection());
+
     h.send(Event::MouseWheel {
         unit: MouseWheelUnit::Line,
         delta: vec2(0., 2.),

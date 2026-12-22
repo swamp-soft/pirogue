@@ -1,5 +1,6 @@
 //! One Alacritty state machine and a real PTY per tab. The parser never calls
 //! egui. A one-slot notification channel coalesces bursts from all tabs.
+pub mod address;
 #[cfg_attr(target_arch = "wasm32", path = "clipboard/web.rs")]
 pub mod clipboard;
 mod colors;

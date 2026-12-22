@@ -13,6 +13,7 @@ mod tests;
 pub(super) mod transfer;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod weblinks;
 
 use crate::ui::{
     icon::Icon,
