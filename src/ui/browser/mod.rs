@@ -18,6 +18,8 @@ use super::{
 };
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use listing::{Filter, Folder, Kind, Sort};
+#[cfg(not(target_arch = "wasm32"))]
+use pirogue::apps::handoff::{self, FILE_MANAGER, Handoff};
 use pirogue::clock::Instant;
 use pirogue::{
     disk::cleanup::MAX_FILES,
@@ -71,6 +73,15 @@ pub struct Browser {
     scroll: bool,
     places: Vec<PathBuf>,
     dropped: Option<Job<(PathBuf, bool)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    handoffs: Vec<Handing>,
+}
+
+/// An item on its way to the platform, by the name the file list shows.
+#[cfg(not(target_arch = "wasm32"))]
+struct Handing {
+    name: String,
+    job: Job<()>,
 }
 
 impl Browser {
@@ -266,7 +277,48 @@ impl Browser {
             self.scroll = true;
         }
     }
+    /// Open or show an item through the platform on a worker. Shell dialogs
+    /// and slow network paths must not block painting.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hand_off(&mut self, action: Handoff, path: PathBuf) {
+        self.error = None;
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = clean(&name.to_string_lossy());
+        let job = Job::start("file handoff", move |_| handoff::run(action, &path));
+        self.handoffs.push(Handing { name, job });
+    }
+    /// Show what became of the items handed over. Several can be on their way
+    /// at once, because an opener or a chooser can take a while, so a failure
+    /// names its item.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handed_off(&mut self) {
+        let error = &mut self.error;
+        self.handoffs.retain_mut(|h| {
+            let Some(result) = h.job.try_result() else {
+                return true;
+            };
+            if let Err(e) = result {
+                let failed = format!("{}: {}", h.name, clean(&e.to_string()));
+                match error {
+                    Some(shown) => {
+                        shown.push('\n');
+                        shown.push_str(&failed);
+                    }
+                    None => *error = Some(failed),
+                }
+            }
+            false
+        });
+    }
+    fn handing_off(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return !self.handoffs.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
     pub fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.handed_off();
         if self.review.poll(ctx) {
             self.reload();
         }
@@ -341,6 +393,7 @@ impl Browser {
             || self.sorting.is_some()
             || self.delayed.is_some()
             || self.dropped.is_some()
+            || self.handing_off()
         {
             ctx.request_repaint_after(Duration::from_millis(35));
         }
@@ -558,6 +611,11 @@ impl Browser {
                     )
                 })
                 .inner;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(action) = view.handoff.take() {
+                let path = view.path.clone();
+                self.hand_off(action, path);
+            }
             if close {
                 self.viewer = None;
                 self.wide = false;
@@ -688,6 +746,8 @@ impl Browser {
             return;
         }
         let mut open = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut handoff = None;
         if self.open_when_sorted && self.sorting.is_none() && self.delayed.is_none() {
             self.open_when_sorted = false;
             open = Some(self.last_row.unwrap_or(0));
@@ -909,6 +969,25 @@ impl Browser {
                         }
                         return;
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if e.kind == Kind::File {
+                            if ui.button("Open in default app").clicked() {
+                                handoff = Some((Handoff::Open, path.clone()));
+                                ui.close();
+                            }
+                            if cfg!(windows) && ui.button("Open with…").clicked() {
+                                handoff = Some((Handoff::OpenWith, path.clone()));
+                                ui.close();
+                            }
+                        }
+                        if matches!(e.kind, Kind::File | Kind::Folder)
+                            && ui.button(format!("Show in {FILE_MANAGER}")).clicked()
+                        {
+                            handoff = Some((Handoff::Reveal, path.clone()));
+                            ui.close();
+                        }
+                    }
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(label(&path));
                         ui.close();
@@ -967,6 +1046,10 @@ impl Browser {
         }
         if recycle {
             self.recycle(&folder);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((action, path)) = handoff {
+            self.hand_off(action, path);
         }
         if let Some(i) = open.filter(|&i| i < self.rows.len()) {
             self.last_row = Some(i);

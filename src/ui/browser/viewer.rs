@@ -19,6 +19,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub(super) struct Viewer {
     pub path: PathBuf,
+    /// A platform handoff requested from the toolbar, taken by the browser.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub handoff: Option<pirogue::apps::handoff::Handoff>,
     mode: Mode,
     job: Option<Job<(Show, u64)>>,
     state: Option<Show>,
@@ -197,6 +200,8 @@ impl Viewer {
         }
         Self {
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            handoff: None,
             mode,
             job: Some(job),
             state: None,
@@ -291,7 +296,9 @@ impl Viewer {
                 close = true;
             }
             let copy = ui.available_width() > 420.;
-            let buttons = usize::from(copy) + usize::from(full.is_some());
+            let external = cfg!(not(target_arch = "wasm32")) && ui.available_width() > 520.;
+            let buttons =
+                usize::from(copy) + 2 * usize::from(external) + usize::from(full.is_some());
             let text = ui.available_width() - 48. * buttons as f32 - 3.;
             let (r, resp) =
                 ui.allocate_exact_size(vec2(text.max(50.), 30.), Sense::click_and_drag());
@@ -312,6 +319,16 @@ impl Viewer {
                 }
                 if copy && w::tool(ui, p, Icon::Copy, "Copy full path").clicked() {
                     ui.ctx().copy_text(label(&self.path));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if external {
+                    use pirogue::apps::handoff::{FILE_MANAGER, Handoff};
+                    if w::tool(ui, p, Icon::Folder, &format!("Show in {FILE_MANAGER}")).clicked() {
+                        self.handoff = Some(Handoff::Reveal);
+                    }
+                    if w::tool(ui, p, Icon::External, "Open in default app").clicked() {
+                        self.handoff = Some(Handoff::Open);
+                    }
                 }
             });
         });
