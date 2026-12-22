@@ -172,6 +172,31 @@ fn delete_on_a_folder_alone_explains_instead_of_reviewing() {
 }
 
 #[test]
+fn every_item_that_could_not_be_opened_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    // Refused before the platform sees them, so nothing starts here.
+    for name in ["one.bat", "two.bat"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    let mut h = Harness::new(&dir);
+    // The second starts while the first may still be on its way.
+    h.files.hand_off(Handoff::Open, dir.join("one.bat"));
+    h.files.hand_off(Handoff::Open, dir.join("two.bat"));
+    h.until("both answers", |b| !b.handing_off());
+    let error = h.files.error.clone().unwrap();
+    let mut lines: Vec<_> = error.lines().collect();
+    lines.sort();
+    assert_eq!(lines.len(), 2, "{error}");
+    for (line, name) in lines.iter().zip(["one.bat", "two.bat"]) {
+        assert!(
+            line.starts_with(&format!("{name}: Pirogue does not start")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn a_click_selects_modifiers_add_and_a_double_click_opens() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
