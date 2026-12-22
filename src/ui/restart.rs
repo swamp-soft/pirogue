@@ -345,9 +345,10 @@ fn prune(base: &Path, keep: &[Option<&Path>]) {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter(|e| canonical(&e.path()).is_none_or(|p| !keep.contains(&p)))
         .filter_map(|e| {
+            // Without the program it is a copy being made, or what is left of a deleted build.
             let used = std::fs::metadata(e.path().join("pirogue.exe"))
-                .or_else(|_| e.metadata())
                 .and_then(|m| m.modified())
+                .or_else(|_| e.metadata()?.created())
                 .ok()?;
             Some((used, e.path()))
         })
@@ -361,7 +362,7 @@ fn prune(base: &Path, keep: &[Option<&Path>]) {
 /// Delete a staged build only if none of its files is in use: not running,
 /// and no tab running its `piro.exe`. Every file is held exclusively and
 /// marked before any is deleted, and the marks are withdrawn if one fails,
-/// so a build is never left half deleted and cannot start meanwhile.
+/// so an error means that nothing was deleted. The build cannot start meanwhile.
 fn remove_unused(dir: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
@@ -406,7 +407,11 @@ fn remove_unused(dir: &Path) -> io::Result<()> {
         }
     }
     drop(held);
-    std::fs::remove_dir(dir)
+    // Another program can hold a file in a way that lets it be deleted, as a virus scanner does.
+    // The file stays in the folder until that ends, though nothing can open it. The next restart
+    // removes the folder then.
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
 }
 
 pub(crate) struct Started {
@@ -708,7 +713,7 @@ impl Restart {
 pub(crate) struct Source(OwnedHandle, u32);
 
 impl Source {
-    fn open(pid: u32) -> io::Result<Self> {
+    pub(crate) fn open(pid: u32) -> io::Result<Self> {
         // SAFETY: a synchronize-only handle with no pointers involved. It is
         // owned by the returned value and closed on drop.
         let handle =
@@ -1017,6 +1022,28 @@ mod tests {
         assert_eq!(std::fs::read_dir(b).unwrap().count(), 2);
     }
 
+    /// Wait for something that a virus scanner can put off, by holding a file that was just written
+    /// or started.
+    fn until(mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < pirogue::PATIENCE);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Delete a build, which may take several attempts, but never leaves half of one.
+    fn delete(dir: &Path) {
+        until(|| {
+            let result = remove_unused(dir);
+            if let Err(e) = &result {
+                let left = ["pirogue.exe", "piro.exe"].map(|name| dir.join(name).exists());
+                assert_eq!(left, [true; 2], "{e}");
+            }
+            result.is_ok()
+        });
+    }
+
     #[test]
     fn pruning_keeps_new_running_and_busy_builds() {
         let base = tempfile::tempdir().unwrap();
@@ -1027,24 +1054,74 @@ mod tests {
             std::fs::create_dir(&d).unwrap();
             for name in ["pirogue.exe", "piro.exe"] {
                 let f = std::fs::File::create(d.join(name)).unwrap();
-                let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + i);
-                f.set_modified(at).unwrap();
+                f.set_modified(std::time::SystemTime::now() + Duration::from_secs(1_000 + i))
+                    .unwrap();
             }
             dirs.push(d);
         }
         // build0 is "running", build1 has a file in use, build5..3 are newest.
         let busy = std::fs::File::open(dirs[1].join("piro.exe")).unwrap();
-        prune(b, &[Some(&dirs[0])]);
-        assert!(dirs[0].exists(), "the running build stays");
+        // An old unused build goes.
+        until(|| {
+            prune(b, &[Some(&dirs[0])]);
+            !dirs[2].exists()
+        });
+        assert!(dirs[0].join("pirogue.exe").exists(), "the running build");
         assert!(dirs[1].join("piro.exe").exists() && dirs[1].join("pirogue.exe").exists());
-        assert!(!dirs[2].exists(), "an old unused build goes");
         assert!(
-            dirs[3..].iter().all(|d| d.exists()),
+            dirs[3..].iter().all(|d| d.join("pirogue.exe").exists()),
             "the newest builds stay"
         );
         drop(busy);
-        prune(b, &[Some(&dirs[0])]);
-        assert!(!dirs[1].exists());
+        until(|| {
+            prune(b, &[Some(&dirs[0])]);
+            !dirs[1].exists()
+        });
+    }
+
+    #[test]
+    fn a_deleted_build_goes_once_no_program_looks_at_its_files() {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let base = tempfile::tempdir().unwrap();
+        let build = |name: &str| {
+            let d = base.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            for name in ["pirogue.exe", "piro.exe"] {
+                std::fs::write(d.join(name), b"").unwrap();
+            }
+            d
+        };
+        let old = build("old");
+        // This much access doesn't keep a file from being deleted.
+        let look = std::fs::OpenOptions::new()
+            .access_mode(windows::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES.0)
+            .open(old.join("pirogue.exe"))
+            .unwrap();
+        delete(&old);
+        assert!(!old.join("piro.exe").exists());
+        drop(look);
+        // Deleting its files changed the folder just now, but the build is older than the others.
+        let ago = |s| std::time::SystemTime::now() - Duration::from_secs(s);
+        std::fs::OpenOptions::new()
+            .access_mode(windows::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES.0)
+            .custom_flags(windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(&old)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_created(ago(1_000)))
+            .unwrap();
+        let new: Vec<_> = (0..KEEP_BUILDS).map(|i| build(&i.to_string())).collect();
+        for d in &new {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(d.join("pirogue.exe"))
+                .unwrap();
+            f.set_modified(ago(500)).unwrap();
+        }
+        until(|| {
+            prune(base.path(), &[]);
+            !old.exists()
+        });
+        assert!(new.iter().all(|d| d.join("pirogue.exe").exists()));
     }
 
     #[test]
@@ -1069,14 +1146,11 @@ mod tests {
         child.wait().unwrap();
         assert!(busy.is_err());
         assert!(d.join("pirogue.exe").exists() && d.join("piro.exe").exists());
-        // Once nothing runs from it, the build goes. A virus scanner can
-        // still hold the image it just watched start, so wait for that.
-        let start = std::time::Instant::now();
-        while let Err(e) = remove_unused(&d) {
-            assert!(start.elapsed() < pirogue::PATIENCE, "{e}");
-            assert!(d.join("pirogue.exe").exists() && d.join("piro.exe").exists());
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!d.exists());
+        // Once nothing runs from it, the build goes.
+        delete(&d);
+        until(|| {
+            let _ = remove_unused(&d);
+            !d.exists()
+        });
     }
 }
