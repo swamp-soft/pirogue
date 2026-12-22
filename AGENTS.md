@@ -124,8 +124,9 @@ Opt-in tests require extra resources. Select each explicitly.
   never free and that routing moves to the new process.
   `--qa-overlay restart` captures the build prompt.
 - `py -3 tools/check_windows.py target/debug` exercises native Windows tab
-  routing and transfers in both directions. It creates an isolated desktop,
-  verifies all window handles and never switches the input desktop.
+  routing, transfers in both directions and closing minimized windows. It
+  creates an isolated desktop, verifies all window handles and never switches
+  the input desktop.
 - On Windows, `py -3 tools/check_console.py target/debug` verifies the desktop
   CLI in an isolated hidden console and sends Ctrl+C only after checking that
   every attached process belongs to that test.

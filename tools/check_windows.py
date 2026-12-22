@@ -1,4 +1,4 @@
-"""Test repeat launches and live tab moves on an isolated Windows desktop.
+"""Test repeat launches, live tab moves and closing on an isolated Windows desktop.
 
 Run py -3 tools/check_windows.py DIRECTORY with a trusted pair of binaries.
 Requires an interactive 64-bit Windows session. The test never switches the
@@ -139,6 +139,7 @@ class Native:
             u, "EnumDesktopWindows", w.BOOL, w.HANDLE, self.callback, w.LPARAM
         )
         self.visible = function(u, "IsWindowVisible", w.BOOL, w.HWND)
+        self.iconic = function(u, "IsIconic", w.BOOL, w.HWND)
         self.post = function(
             u, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM
         )
@@ -323,7 +324,7 @@ class Workbench:
         self.send(source, 0x202, 0, steps[-1], 74)
         time.sleep(0.65)
 
-    def exercise(self, reverse):
+    def exercise(self, reverse, hidden=False):
         self.host = self.launch("--title", "First", "--size", "800x540")
         original, first = self.expect(1, 1)
         if not reverse:
@@ -356,12 +357,15 @@ class Workbench:
         require(self.win.sessions(self.host) == ids, "Drag changed live shells")
         # If the move failed this close triggers a confirmation and the test
         # times out. Never dismiss that confirmation or send global input.
+        if hidden:
+            self.minimize(a)
         self.send(a if reverse else b, 0x10)
         time.sleep(0.8)
         kept, ws = self.expect(len(ids), 1)
         require(ids == kept, "Shell IDs changed after transfer")
         if reverse:
             promoted = ws["Separate · Pirogue"]
+            require(not self.win.iconic(promoted), "Remaining window was minimized")
             require(self.bounds(promoted) == position, "Remaining window was displaced")
             self.route("--title", "After")
             new, other = self.expect(3, 1)
@@ -374,6 +378,42 @@ class Workbench:
             )
         else:
             require(ws == first, "The wrong window closed")
+
+    def minimize(self, hwnd):
+        checked(self.win.post(self.verified(hwnd), 0x112, 0xF020, 0))
+        self.until(lambda: self.win.iconic(hwnd), "The window did not minimize")
+        # Let the workbench go quiet: it draws nothing from here on.
+        time.sleep(0.6)
+
+    def until(self, done, reason):
+        limit = time.monotonic() + 10
+        while not done():
+            require(time.monotonic() < limit, reason)
+            time.sleep(0.05)
+
+    def close_minimized(self):
+        """The taskbar can close a window that is minimized, and nothing is
+        drawn for one. It must come back and ask, whichever window it is."""
+        self.host = self.launch("--title", "First", "--size", "800x540")
+        shells, ws = self.expect(1, 1)
+        hwnds = [ws["First · Pirogue"]]
+        for title in ("Second", None):
+            for hwnd in hwnds:
+                self.minimize(hwnd)
+            for hwnd in hwnds:
+                self.send(hwnd, 0x10)
+                self.until(
+                    lambda: not self.win.iconic(self.verified(hwnd)),
+                    "A minimized window did not come back to ask",
+                )
+            time.sleep(0.8)
+            kept, now = self.expect(len(shells), len(hwnds))
+            require(kept == shells and now == ws, "Closing a minimized window ended a shell")
+            if title:
+                # The first window still asks, so it takes no more tabs.
+                self.route("--new-window", "--title", title, "--size", "800x540")
+                shells, ws = self.expect(2, 2)
+                hwnds = list(ws.values())
 
     def close(self):
         # Only handles returned by our own CreateProcessW calls are eligible.
@@ -402,7 +442,13 @@ def main():
         exe.is_file() and (root / "piro.exe").is_file(), "Both executables are required"
     )
     native = Native()
-    for reverse in (False, True):
+    checks = [
+        lambda test: test.exercise(False),
+        lambda test: test.exercise(True),
+        lambda test: test.exercise(True, hidden=True),
+        Workbench.close_minimized,
+    ]
+    for check in checks:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             # Keep launch tickets, lanes and all test shells off the user's profile.
             os.environ["APPDATA"] = os.environ["LOCALAPPDATA"] = tmp
@@ -411,10 +457,13 @@ def main():
                 os.environ.pop(key, None)
             test = Workbench(native, exe, Path(tmp))
             try:
-                test.exercise(reverse)
+                check(test)
             finally:
                 test.close()
-    print("Native tab routing, both drag directions and window promotion passed")
+    print(
+        "Native tab routing, both drag directions, window promotion and "
+        "closing minimized windows passed"
+    )
 
 
 if __name__ == "__main__":

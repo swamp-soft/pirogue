@@ -12,7 +12,8 @@
 - On Windows, `piro lane notify` and saving lanes, folder shortcuts or desktop preferences no longer fail with "Access is denied" while another Pirogue window reads the same file.
 - On Windows, a program left over from an earlier process with the same ID is no longer taken for a tab's program. It could keep an image paste from reaching an agent, name the wrong program when you close a tab, or resolve file links in the wrong folder.
 - On Windows, windows behind another one keep updating while the front one is busy, for example with a program's output. They could stand still until it stopped.
-- On Windows, a tab dropped on a window you have just moved lands in it. It could open a window of its own instead.
+- Closing a minimized window, for example from the taskbar, brings it back to ask about the programs still running in it. It could end them all without asking.
+- A tab dropped on a window you have just moved lands in it. It could open a window of its own instead.
 
 ## 0.3.1 · Tab and Enter
 

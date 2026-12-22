@@ -4,6 +4,8 @@
 mod drag;
 #[cfg(windows)]
 mod restart;
+#[cfg(test)]
+mod tests;
 use super::{Page, Workbench, app_icon, chrome, style::Theme, term::transfer::Request};
 use crate::Options;
 use eframe::App as _;
@@ -133,15 +135,20 @@ impl eframe::App for Desktop {
         input.dropped_files.clear();
         input.hovered_files.clear();
     }
-    /// eframe calls this before every root pass, and alone when a late
-    /// redraw means no ui pass runs. A restart in flight must not wait for
-    /// the window to be painted: the old Pirogue would keep its tabs stopped,
-    /// and the new one would hold the launch lock without answering.
-    #[cfg(windows)]
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    /// eframe calls this before every root pass, and alone when no ui pass
+    /// runs: every window is minimized or covered, or a redraw is late.
+    /// Whatever cannot wait for the window to be painted belongs here. A
+    /// restart in flight would keep the old Pirogue's tabs stopped, and leave
+    /// the new one holding the launch lock without answering. A request to
+    /// close the root window ends the app unless this pass cancels it.
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
-        state.poll_restart(ctx);
-        state.settle(ctx);
+        #[cfg(windows)]
+        {
+            state.poll_restart(ctx);
+            state.settle(ctx);
+        }
+        state.answer_close(ctx, frame.gl().map(AsRef::as_ref));
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
@@ -311,6 +318,58 @@ impl Windows {
         ctx.request_repaint_of(self.live[from].id);
     }
 
+    /// Answer a request to close the root window. The other windows answer
+    /// theirs when they are drawn, which a hidden one is not, so bring back
+    /// any that has to. The taskbar can close a window that is minimized.
+    fn answer_close(&mut self, ctx: &Context, gl: Option<&glow::Context>) {
+        // No window may close while tabs are in flight.
+        #[cfg(windows)]
+        if self.holding() {
+            restart::hold_input(ctx);
+            return;
+        }
+        let asked = |id: Id| {
+            ctx.input(|i| {
+                i.raw
+                    .viewports
+                    .get(&id)
+                    .filter(|v| v.close_requested())
+                    .map(|v| v.visible() == Some(false))
+            })
+        };
+        for (index, window) in self.live.iter().enumerate() {
+            if window.id != ROOT && asked(window.id) == Some(true) {
+                self.focus(ctx, index);
+            }
+        }
+        let Some(hidden) = asked(ROOT) else {
+            // Nothing asked, or whatever allowed the last request to close
+            // the root window kept it open after all.
+            if let Some(index) = self.index(ROOT) {
+                self.live[index].app.close_permitted = false;
+            }
+            return;
+        };
+        if let Some(index) = self.index(ROOT) {
+            let app = &mut self.live[index].app;
+            app.answer_close(ctx);
+            if app.close_permitted {
+                self.close(ctx, index, gl);
+            } else if hidden {
+                self.focus(ctx, index);
+            }
+        } else if !self.live.is_empty() {
+            ctx.send_viewport_cmd(Cmd::CancelClose);
+        }
+        // This request is answered. A ui pass that follows may already draw
+        // another window's workbench here, which nobody asked to close.
+        ctx.input_mut(|i| {
+            if let Some(root) = i.raw.viewports.get_mut(&ROOT) {
+                root.events.retain(|e| *e != egui::ViewportEvent::Close);
+            }
+        });
+    }
+
     fn close(&mut self, ctx: &Context, index: usize, gl: Option<&glow::Context>) {
         let id = self.live[index].id;
         if id == ROOT && self.live.len() == 1 {
@@ -334,6 +393,8 @@ impl Windows {
             promoted.app.terminals.reparent(ROOT);
             promoted.id = ROOT;
             chrome::configure(ctx, ROOT, promoted.native, None);
+            // The promoted window's own surface closes once this one draws.
+            ctx.send_viewport_cmd(Cmd::Minimized(false));
             ctx.send_viewport_cmd(Cmd::Fullscreen(false));
             ctx.send_viewport_cmd(Cmd::Maximized(false));
             ctx.send_viewport_cmd(Cmd::Decorations(promoted.native));
@@ -434,6 +495,13 @@ impl Windows {
     }
     fn draw(&mut self, ui: &mut egui::Ui, gl: Option<&glow::Context>) {
         let ctx = &ui.ctx().clone();
+        // The last window may close, so the app ends after this pass. It can
+        // take no more launches: their tabs would end with it.
+        if let [last] = &self.live[..]
+            && last.app.close_permitted
+        {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         while let Some(incoming) = self.inbox.as_ref().and_then(|inbox| inbox.next()) {
             if let Some((options, origin, reply)) = incoming.take() {
@@ -444,10 +512,6 @@ impl Windows {
         self.poll_restart(ctx);
         let id = ctx.viewport_id();
         let Some(index) = self.index(id) else {
-            if id == ROOT && !self.live.is_empty() && ctx.input(|i| i.viewport().close_requested())
-            {
-                ctx.send_viewport_cmd(Cmd::CancelClose);
-            }
             return;
         };
         let focused = ctx.input(|i| i.focused);

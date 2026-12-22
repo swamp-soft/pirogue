@@ -5,7 +5,7 @@ use egui::{Context, Event, PointerButton, Pos2, RawInput, accesskit};
 use std::time::{Duration, Instant};
 
 /// Reads three lines and answers each one. The terminal echoes whatever it is sent.
-fn program() -> (PathBuf, Vec<String>) {
+pub(super) fn program() -> (PathBuf, Vec<String>) {
     let (shell, args) = if cfg!(windows) {
         let root = std::env::var_os("SystemRoot").unwrap();
         (

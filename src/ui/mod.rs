@@ -620,6 +620,18 @@ impl Workbench {
         s.set("storage.mode", mode);
         s
     }
+    /// Work that a closing window would interrupt.
+    fn busy(&self) -> bool {
+        self.storage.busy() || self.browser.busy() || self.terminals.committing()
+    }
+    /// Allow a request to close this window, or keep it open and ask about what still runs in it.
+    fn answer_close(&mut self, ctx: &egui::Context) {
+        let busy = self.busy();
+        self.terminals
+            .guard_window(ctx, busy, self.capture.is_some());
+        self.close_permitted =
+            ctx.input(|i| i.viewport().close_requested()) && !busy && !self.terminals.closing();
+    }
     fn paint(&mut self, ui: &mut egui::Ui, gl: Option<&eframe::glow::Context>) {
         let ctx = &ui.ctx().clone();
         self.geometry.track(ctx);
@@ -649,14 +661,11 @@ impl Workbench {
         if self.terminals.poll_lanes(ctx, self.page) {
             self.page = Page::Terminal;
         }
-        let busy = self.storage.busy() || self.browser.busy() || self.terminals.committing();
-        self.terminals
-            .guard_window(ctx, busy, self.capture.is_some());
-        let closing = self.terminals.closing();
-        self.close_permitted = ctx.input(|i| i.viewport().close_requested()) && !busy && !closing;
+        self.answer_close(ctx);
         if self.close_permitted {
             return;
         }
+        let closing = self.terminals.closing();
         if closing {
             self.overlay = None;
         }
@@ -786,7 +795,7 @@ impl Workbench {
             );
             ctx.request_repaint();
         }
-        self.terminals.confirm_close(ctx, p, busy);
+        self.terminals.confirm_close(ctx, p, self.busy());
         if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
             self.page = Page::Terminal;
         }
