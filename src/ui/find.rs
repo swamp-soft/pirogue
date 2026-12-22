@@ -440,7 +440,7 @@ impl Find {
                 }
                 resp.context_menu(|ui| {
                     if ui.button("Copy path").clicked() {
-                        ui.ctx().copy_text(path.clone());
+                        crate::ui::copy::text(ui.ctx(), path.clone());
                         ui.close();
                     }
                     if ui.button("Insert in Terminal").clicked() {

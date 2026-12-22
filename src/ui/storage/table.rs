@@ -290,7 +290,7 @@ impl Storage {
                     }
                     if ui.button("Copy path").clicked() {
                         if let Some(path) = tree.path(id).to_str() {
-                            ui.ctx().copy_text(path.to_string());
+                            crate::ui::copy::text(ui.ctx(), path.to_string());
                         }
                         ui.close();
                     }

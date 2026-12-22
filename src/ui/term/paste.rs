@@ -252,14 +252,6 @@ impl Tabs {
             .then(|| flow.files.last().map(|path| path.to_path_buf()))
             .flatten()
     }
-
-    #[cfg(windows)]
-    pub(crate) fn paste_target(&self) -> Option<u64> {
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == self.active && tab.focus && !tab.term.exited() && !self.modal())
-            .map(|tab| tab.id)
-    }
 }
 
 impl Tab {
@@ -330,7 +322,7 @@ impl Tab {
             Ok(text) if text.is_empty() => return,
             Ok(text) if follows => {
                 let n = text.chars().count();
-                ctx.copy_text(text);
+                crate::ui::copy::text(ctx, text);
                 format!("The program copied {n} characters")
             }
             Ok(_) => {
@@ -396,10 +388,6 @@ impl Tab {
     }
 
     pub(super) fn request(&mut self, ctx: &egui::Context, mode: Mode) {
-        self.begin(ctx, Request::new(mode));
-    }
-
-    fn begin(&mut self, ctx: &egui::Context, request: Request) {
         if self.monitor.is_some() {
             self.error =
                 Some("Use a shell tab for paste. Hogwatch treats keys as commands.".into());
@@ -412,6 +400,7 @@ impl Tab {
         self.clipboard.notice = None;
         let pid = self.term.child_pid();
         let profile = self.profile;
+        let request = Request::new(mode);
         self.clipboard.job = Some(Job::start("paste", move |ctl| {
             request
                 .prepare(pid, profile, ctl)
@@ -424,11 +413,6 @@ impl Tab {
         if !active || self.review.is_some() || self.term.exited() {
             self.clipboard.cancel();
             return;
-        }
-        if ctx.viewport_id() == egui::ViewportId::ROOT
-            && let Some(request) = paste_key::take(self.id)
-        {
-            self.begin(ctx, request);
         }
         let Some(result) = Job::poll(&mut self.clipboard.job) else {
             if self.clipboard.job.is_some() {

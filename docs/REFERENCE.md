@@ -154,7 +154,8 @@ and links to files are ignored.
 | Ctrl+Shift+T / Ctrl+Shift+W | Open a tab or request to close the current tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next or previous tab |
 | Ctrl+Shift+D / Ctrl+Shift+E | Toggle side-by-side or stacked panes. Drag the divider to resize |
-| Ctrl+Shift+C | Copy the terminal selection |
+| Ctrl+Shift+C / Ctrl+Insert | Copy the terminal selection, even after a program redrew the screen under it. Never interrupts |
+| Ctrl+C | Copy while text is highlighted, otherwise interrupt the program. Copying clears the highlight |
 | Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
 | Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |

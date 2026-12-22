@@ -122,6 +122,13 @@ fn no_text() -> io::Error {
     invalid("The clipboard has no text")
 }
 
+/// Replace the system clipboard text for an explicit copy gesture. Call it
+/// from a worker. Another program can hold the clipboard for a while.
+#[cfg(windows)]
+pub fn write_text(text: &str, control: &Control) -> io::Result<()> {
+    platform::write_text(text, control)
+}
+
 /// Clipboard text for a program's read request that the user allowed. Run it off the UI thread.
 pub fn read_text(ctl: &Control) -> io::Result<String> {
     ctl.check()?;
@@ -190,13 +197,6 @@ impl Request {
             #[cfg(windows)]
             sequence: clipboard_win::seq_num(),
         }
-    }
-
-    /// This checks format flags only. Never open the clipboard on the UI thread.
-    #[cfg(windows)]
-    pub fn image_shortcut() -> Option<Self> {
-        let request = Self::new(Mode::MissingImage);
-        (!platform::has_text() && platform::has_image()).then_some(request)
     }
 
     pub fn check(self) -> io::Result<()> {

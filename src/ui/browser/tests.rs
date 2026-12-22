@@ -137,6 +137,17 @@ fn keys_select_rows_and_delete_reviews_only_the_picked_files() {
     h.until("the re-sort", |f| f.sorting.is_none());
     assert_eq!(h.files.selection.len(), 3);
 
+    // Shift+Delete is not Delete, even when a slow frame brings the whole shortcut at once.
+    let quick = |pressed| Event::Key {
+        key: Key::Delete,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    h.draw(vec![quick(true), quick(false)]);
+    assert!(!h.files.review.active());
+
     h.key(Key::Delete, Modifiers::NONE);
     h.until("the review", |f| f.review.planned().is_some());
     let plan = h.files.review.planned().unwrap();

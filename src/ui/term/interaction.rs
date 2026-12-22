@@ -1,10 +1,21 @@
 use super::Tab;
+use crate::ui::shortcuts::{FROM_WINIT, held};
 use alacritty_terminal::{grid::Scroll, index::Side, selection::SelectionType, term::TermMode};
 use eframe::egui::{
-    self, Event, ImeEvent, Key, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
+    self, Event, ImeEvent, Key, Modifiers, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
 };
 use pirogue::terminal::{clipboard::Mode, input};
 use std::time::Duration;
+
+/// Whether a key asks for a paste. Ctrl+Shift+Insert copies.
+fn pastes(key: Key, m: Modifiers) -> bool {
+    match key {
+        Key::Paste => true,
+        Key::V => (m.ctrl || m.mac_cmd) && !m.alt,
+        Key::Insert => m.shift && !m.ctrl,
+        _ => false,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Pointer {
@@ -12,6 +23,12 @@ pub(super) struct Pointer {
     reports: [bool; 3],
     previous: Option<(usize, usize)>,
     residual: f32,
+    /// Whether the frame on screen when this frame's keys arrived showed a
+    /// selection. The terminal refreshes before the keys are handled, and a
+    /// program can redraw the selection away in between.
+    pub painted: bool,
+    /// Whether the last Ctrl+C copied. While it is held it repeats, with nothing selected.
+    copied: bool,
 }
 
 pub(super) struct Surface<'a> {
@@ -51,12 +68,17 @@ impl Tab {
         }
         self.term.type_bytes(bytes);
     }
-    pub(super) fn copy(&self, ctx: &egui::Context) -> bool {
-        if let Some(s) = self.term.copy_and_clear() {
-            ctx.copy_text(s);
-            true
-        } else {
-            false
+    /// Ctrl+C also means interrupt, so it copies only a selection that is
+    /// live or was highlighted on screen when the key arrived. Gestures that
+    /// only mean copy (`hidden`) also take a selection that the program has
+    /// since redrawn.
+    pub(super) fn copy(&self, ctx: &egui::Context, hidden: bool) -> bool {
+        match self.term.copy_and_clear(hidden) {
+            Some(text) => {
+                crate::ui::copy::text(ctx, text);
+                true
+            }
+            None => false,
         }
     }
     pub(super) fn focus(&mut self, focused: bool) {
@@ -72,73 +94,37 @@ impl Tab {
             }
         }
     }
-    fn keys(&mut self, ui: &Ui, event: &Event) {
-        // A browser reports these keys and then the clipboard event they cause. Act on the event.
-        #[cfg(target_arch = "wasm32")]
-        if let Event::Key {
-            key, modifiers: m, ..
-        } = event
-            && (matches!(key, Key::C | Key::X | Key::V) && (m.ctrl || m.mac_cmd) && !m.alt
-                || *key == Key::Insert && m.shift)
-        {
-            return;
-        }
-        let mode = self.term.display.mode;
-        let m = ui.input(|i| i.modifiers);
-        if matches!(
-            event,
-            Event::Key { pressed: true, .. }
-                | Event::Text(_)
-                | Event::Ime(ImeEvent::Commit(_))
-                | Event::Copy
-                | Event::Cut
-        ) {
-            self.clipboard.typing();
-        }
-        if let Event::Key {
-            key,
-            modifiers,
-            pressed,
-            ..
-        } = event
-            && !super::paste_key::hooked(ui.ctx())
-            && self.clipboard.key.key(*key, *modifiers, *pressed)
-        {
-            self.request(ui.ctx(), Mode::MissingImage);
-            return;
-        }
-        match event {
+    /// Handle the event at `at` among the frame's `events`. A clipboard event comes directly
+    /// after the key press that caused it, as `ui::shortcuts` arranges.
+    fn keys(&mut self, ctx: &egui::Context, events: &[Event], at: usize) {
+        match &events[at] {
             Event::Key {
                 key,
-                pressed: true,
-                modifiers,
+                pressed,
+                repeat,
+                modifiers: m,
                 ..
             } => {
-                let m = *modifiers;
-                match key {
-                    Key::PageUp if m.shift => self.term.scroll(Scroll::PageUp),
-                    Key::PageDown if m.shift => self.term.scroll(Scroll::PageDown),
-                    Key::Home if m.shift => self.term.scroll(Scroll::Top),
-                    Key::End if m.shift => self.term.scroll(Scroll::Bottom),
-                    Key::A if (m.ctrl && m.shift) || m.mac_cmd => self.term.select_all(),
-                    Key::Insert if m.ctrl => {
-                        self.copy(ui.ctx());
-                    }
-                    Key::Insert if m.shift => self.request(ui.ctx(), Mode::Paste),
-                    Key::V if (m.ctrl || m.mac_cmd) && !m.alt => {
-                        self.request(ui.ctx(), Mode::Paste)
-                    }
-                    Key::I if (m.ctrl || m.mac_cmd) && m.shift && !m.alt => {
-                        self.request(ui.ctx(), Mode::Image)
-                    }
-                    _ => {
-                        if let Some(k) = input::key(*key, m, mode) {
-                            self.type_keys(k)
-                        }
+                let paste = pastes(*key, *m);
+                // A browser reads the clipboard only for its own paste event, which follows.
+                if paste && cfg!(target_arch = "wasm32") {
+                    return;
+                }
+                if FROM_WINIT && self.clipboard.key.key(*key, *m, *pressed) {
+                    self.request(ctx, Mode::MissingImage);
+                } else if *pressed {
+                    self.clipboard.typing();
+                    if !paste {
+                        self.press(ctx, *key, *m, *repeat);
+                    } else if !repeat && !matches!(events.get(at + 1), Some(Event::Paste(_))) {
+                        // No text came with the key. Look for an image or say what is wrong.
+                        self.request(ctx, Mode::Paste);
                     }
                 }
             }
             Event::Text(s) => {
+                self.clipboard.typing();
+                let m = held(&events[..at]);
                 let mut text = Vec::with_capacity(s.len() + 1);
                 if m.alt && !m.ctrl {
                     text.push(27);
@@ -147,19 +133,25 @@ impl Tab {
                 self.type_keys(text);
             }
             Event::Ime(ImeEvent::Commit(s)) => {
+                self.clipboard.typing();
                 self.ime.clear();
                 self.type_keys(s.as_bytes().to_vec());
             }
             // Empty text means the composition was dismissed.
             Event::Ime(ImeEvent::Preedit { text, .. }) => self.ime.clone_from(text),
+            // The key press has copied. Without one, a keyboard's own Copy key sent this.
             Event::Copy => {
-                if !self.copy(ui.ctx()) && m.ctrl && !m.shift {
-                    self.term.type_bytes(vec![3]);
-                }
-            }
-            Event::Cut => {
-                if m.ctrl {
-                    self.term.type_bytes(vec![24]);
+                let pressed = matches!(
+                    at.checked_sub(1).map(|n| &events[n]),
+                    Some(Event::Key {
+                        key: Key::C | Key::Insert | Key::Copy,
+                        pressed: true,
+                        ..
+                    })
+                );
+                if !pressed {
+                    self.clipboard.typing();
+                    self.copy(ctx, true);
                 }
             }
             Event::Paste(s) => {
@@ -167,6 +159,41 @@ impl Tab {
                 self.paste(s)
             }
             _ => (),
+        }
+    }
+    fn press(&mut self, ctx: &egui::Context, key: Key, m: Modifiers, repeat: bool) {
+        match key {
+            Key::PageUp if m.shift => self.term.scroll(Scroll::PageUp),
+            Key::PageDown if m.shift => self.term.scroll(Scroll::PageDown),
+            Key::Home if m.shift => self.term.scroll(Scroll::Top),
+            Key::End if m.shift => self.term.scroll(Scroll::Bottom),
+            Key::A if (m.ctrl && m.shift) || m.mac_cmd => self.term.select_all(),
+            Key::Copy => {
+                self.copy(ctx, true);
+            }
+            Key::Insert if m.ctrl => {
+                self.copy(ctx, true);
+            }
+            // With Shift or Command the key only copies.
+            Key::C if (m.ctrl && m.shift || m.mac_cmd) && !m.alt => {
+                self.copy(ctx, true);
+            }
+            // On a Mac, Ctrl+C only interrupts.
+            Key::C if m.ctrl && !m.alt && !ctx.os().is_mac() => {
+                if repeat && self.pointer.copied {
+                    return;
+                }
+                self.pointer.copied = self.copy(ctx, self.pointer.painted);
+                if !self.pointer.copied {
+                    self.type_keys(vec![3]);
+                }
+            }
+            Key::I if (m.ctrl || m.mac_cmd) && m.shift && !m.alt => self.request(ctx, Mode::Image),
+            _ => {
+                if let Some(k) = input::key(key, m, self.term.display.mode) {
+                    self.type_keys(k)
+                }
+            }
         }
     }
     fn select_cell(&self, row: usize, col: usize, edge: Side, begin: Option<SelectionType>) {
@@ -208,7 +235,7 @@ impl Tab {
             .and_then(|pt| super::links::cell_at(s.rect, s.cell, rows, cols, pt));
         self.hover_link(ui.ctx(), over);
         let events = ui.input(|i| i.events.clone());
-        for e in &events {
+        for (at, e) in events.iter().enumerate() {
             if self.review.is_some() {
                 break;
             }
@@ -278,6 +305,7 @@ impl Tab {
                             None
                         };
                         self.select_cell(y, x, side, ty);
+                        self.term.keep_selection();
                     }
                 }
                 Event::PointerMoved(pt) => {
@@ -339,7 +367,7 @@ impl Tab {
                         self.term.scroll(Scroll::Delta(step));
                     }
                 }
-                _ if s.focused => self.keys(ui, e),
+                _ if s.focused => self.keys(ui.ctx(), &events, at),
                 _ => (),
             }
         }
@@ -360,10 +388,16 @@ impl Tab {
                 ui.ctx().request_repaint_after(Duration::from_millis(55));
             }
         }
-        if !mouse {
+        // Shift+right-click opens the menu over a mouse-capturing program.
+        // Keep it open after Shift is released.
+        if !mouse || s.response.context_menu_opened() {
+            let selected = self.term.has_selection();
             s.response.context_menu(|ui| {
-                if ui.button("Copy selection").clicked() {
-                    self.copy(ui.ctx());
+                if ui
+                    .add_enabled(selected, egui::Button::new("Copy selection"))
+                    .clicked()
+                {
+                    self.copy(ui.ctx(), true);
                     ui.close();
                 }
                 if ui.button("Paste").clicked() {

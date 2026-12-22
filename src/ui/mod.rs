@@ -2,6 +2,7 @@ mod apps;
 mod browser;
 mod capture;
 pub(crate) mod chrome;
+mod copy;
 mod desktop;
 pub use desktop::Desktop;
 mod find;
@@ -10,6 +11,7 @@ mod monitor;
 mod palette;
 pub(crate) use monitor::Monitor;
 pub(crate) mod saved;
+pub(crate) mod shortcuts;
 mod storage;
 pub mod style;
 mod term;
@@ -115,8 +117,7 @@ impl Workbench {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: crate::Options) -> Self {
         let ctx = &cc.egui_ctx;
         chrome::install(cc, opts.native_frame);
-        #[cfg(windows)]
-        term::paste_key::install(cc);
+        ctx.add_plugin(shortcuts::Shortcuts::native());
         style::fonts(ctx);
         opts.theme.apply(ctx);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -509,13 +510,22 @@ impl Workbench {
             Page::Search => self.find.status(),
             Page::Lanes => self.terminals.board_status(),
         };
-        let text = format!("{os}   /   {summary}");
+        // A copy result replaces the summary briefly in the window that copied.
+        let copied = copy::status(ui.ctx());
+        let text = match &copied {
+            Some(outcome) => format!("{os}   /   {}", outcome.message()),
+            None => format!("{os}   /   {summary}"),
+        };
         w::cell(
             ui,
             Rect::from_min_max(rect.min + vec2(17., 0.), rect.max - vec2(150., 0.)),
             &text,
             sans(12.),
-            p.secondary,
+            if copied.as_ref().is_some_and(copy::Outcome::failed) {
+                p.rose
+            } else {
+                p.secondary
+            },
         );
         let end = format!(
             "{}    ·    v{}",
@@ -726,17 +736,6 @@ impl Workbench {
         self.terminals.confirm_close(ctx, p, busy);
         if self.overlay.is_none() && !self.terminals.modal() && self.terminals.notices(ctx, p) {
             self.page = Page::Terminal;
-        }
-        #[cfg(windows)]
-        if ctx.viewport_id() == egui::ViewportId::ROOT {
-            term::paste_key::publish(
-                if self.page == Page::Terminal && self.overlay.is_none() && !self.terminals.modal()
-                {
-                    self.terminals.paste_target()
-                } else {
-                    None
-                },
-            );
         }
         #[cfg(target_arch = "wasm32")]
         self.terminals.pump(ctx, p);

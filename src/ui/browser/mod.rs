@@ -780,10 +780,10 @@ impl Browser {
                     target,
                     i.modifiers.shift,
                     i.key_pressed(Key::Enter),
-                    i.modifiers.is_none() && i.key_pressed(Key::Backspace),
+                    alone(i, Key::Backspace),
                     i.consume_key(Modifiers::COMMAND, Key::A),
                     // A Mac keyboard's delete key is Backspace; Cmd+Delete moves to the Trash.
-                    i.modifiers.is_none() && i.key_pressed(Key::Delete)
+                    alone(i, Key::Delete)
                         || cfg!(target_os = "macos")
                             && i.consume_key(Modifiers::MAC_CMD, Key::Backspace),
                 )
@@ -956,7 +956,7 @@ impl Browser {
                                 .filter(|e| self.selection.contains(&e.raw))
                                 .map(|e| label(&self.root.join(&e.raw)))
                                 .collect();
-                            ui.ctx().copy_text(paths.join("\n"));
+                            crate::ui::copy::text(ui.ctx(), paths.join("\n"));
                             ui.close();
                         }
                         ui.separator();
@@ -989,7 +989,7 @@ impl Browser {
                         }
                     }
                     if ui.button("Copy path").clicked() {
-                        ui.ctx().copy_text(label(&path));
+                        crate::ui::copy::text(ui.ctx(), label(&path));
                         ui.close();
                     }
                     if ui.button("Insert path in Terminal").clicked() {
@@ -1131,6 +1131,15 @@ impl Browser {
             None
         };
     }
+}
+
+/// Whether `key` went down with no modifier held, by its own event. The frame's modifiers are
+/// the ones at its end, when the Shift of a quick Shift+Delete is up again.
+fn alone(i: &egui::InputState, key: Key) -> bool {
+    i.events.iter().any(|event| {
+        matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+            if *k == key && modifiers.is_none())
+    })
 }
 
 /// The names of the shown entries, in display order.

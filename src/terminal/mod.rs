@@ -299,6 +299,87 @@ impl Display {
     }
 }
 
+/// The user's selection, kept across redraws. Alacritty drops a selection
+/// whenever a program erases a line or screen area under it, which agent
+/// interfaces do on every redraw. The highlight returns while the same text
+/// is in place, and the text the user last saw highlighted stays copyable.
+#[derive(Default)]
+struct Gesture {
+    kept: Option<Kept>,
+    /// The selection while the button is held, in case a redraw drops it.
+    drag: Option<Selection>,
+}
+
+struct Kept {
+    /// Where the text was. A resize that changes the column count moves
+    /// every cell, so only the text survives it.
+    selection: Option<Selection>,
+    text: String,
+}
+
+/// Larger selections are still copyable but are not compared on redraw.
+const RESTORE_LIMIT: usize = 256 * 1024;
+
+fn restore<T>(kept: &mut Option<Kept>, term: &mut Term<T>) {
+    let Some(k) = kept else { return };
+    match (&term.selection, &k.selection) {
+        // Follow Alacritty's rotation as output scrolls.
+        (Some(live), _) => k.selection = Some(live.clone()),
+        (None, Some(place)) if k.text.len() <= RESTORE_LIMIT => {
+            term.selection = Some(place.clone());
+            if term.selection_to_string().as_deref() != Some(k.text.as_str()) {
+                term.selection = None;
+            }
+        }
+        _ => (),
+    }
+}
+
+/// Resize the emulator and carry the remembered selections the way Alacritty
+/// carries its own: moved with the content when only the line count changes,
+/// dropped when the column count changes. Restoring old coordinates on a
+/// narrower grid would index past the end of a row, so only the kept text
+/// survives that.
+///
+/// A height change can move the content into or out of the scrollback. When a
+/// redraw has hidden the selection, its position is lent to Alacritty for the
+/// resize, so it moves by exactly the lines the content moved, and then stays
+/// hidden until `restore` finds its text again. A hidden drag that cannot be
+/// lent alongside the kept selection is dropped rather than left behind.
+fn resize_keeping<T>(gesture: &mut Gesture, term: &mut Term<T>, size: Size) {
+    let columns_changed = term.columns() != size.columns();
+    let lent = if columns_changed || term.selection.is_some() {
+        None
+    } else if let Some(place) = gesture.kept.as_ref().and_then(|k| k.selection.clone()) {
+        term.selection = Some(place);
+        gesture.drag = None;
+        Some(true)
+    } else if let Some(place) = gesture.drag.clone() {
+        term.selection = Some(place);
+        Some(false)
+    } else {
+        None
+    };
+    term.resize(size);
+    match lent {
+        Some(kept) => {
+            let moved = term.selection.take();
+            match (kept, &mut gesture.kept) {
+                (true, Some(k)) => k.selection = moved,
+                _ => gesture.drag = moved,
+            }
+        }
+        None => {
+            if gesture.drag.is_some() {
+                gesture.drag = term.selection.clone();
+            }
+            if let Some(k) = &mut gesture.kept {
+                k.selection = term.selection.clone();
+            }
+        }
+    }
+}
+
 pub struct Terminal {
     state: Arc<FairMutex<Term<Listener>>>,
     proxy: Listener,
@@ -306,6 +387,7 @@ pub struct Terminal {
     child_pid: Option<u32>,
     session: String,
     size: Size,
+    gesture: Mutex<Gesture>,
     pub display: Display,
     #[cfg(target_arch = "wasm32")]
     host: web::Host,
@@ -449,6 +531,7 @@ impl Terminal {
             child_pid,
             session,
             size,
+            gesture: Mutex::default(),
             display: Display::default(),
         })
     }
@@ -467,7 +550,10 @@ impl Terminal {
             return;
         }
         self.size = size;
-        self.state.lock().resize(size);
+        {
+            let mut term = self.state.lock();
+            resize_keeping(&mut self.gesture(), &mut term, size);
+        }
         if let Ok(mut info) = self.proxy.0.info.lock() {
             info.size = size;
         }
@@ -518,6 +604,7 @@ impl Terminal {
         }
     }
     pub fn type_bytes(&self, data: Vec<u8>) {
+        self.gesture().kept = None;
         {
             let mut term = self.state.lock();
             if term.grid().display_offset() != 0 {
@@ -532,20 +619,44 @@ impl Terminal {
         self.state.lock().scroll_display(by);
         self.proxy.wake();
     }
+    fn gesture(&self) -> std::sync::MutexGuard<'_, Gesture> {
+        self.gesture.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The selected text, or the text of the user's last selection that a
+    /// program has since redrawn away.
     pub fn copy(&self) -> Option<String> {
-        self.state
+        let live = self
+            .state
             .lock()
             .selection_to_string()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty());
+        live.or_else(|| self.gesture().kept.as_ref().map(|k| k.text.clone()))
     }
     /// Copy the selection and dismiss it, as Windows Terminal does, so the next Ctrl+C reaches
     /// the program as an interrupt instead of copying the same text again.
-    pub fn copy_and_clear(&self) -> Option<String> {
+    ///
+    /// A program can clear Alacritty's selection between frames, so this also takes the text
+    /// of the user's last selection while it was highlighted in the last painted frame.
+    /// `hidden` accepts it even after it disappeared, for gestures that cannot mean an
+    /// interrupt, such as Ctrl+Shift+C or the menu.
+    pub fn copy_and_clear(&self, hidden: bool) -> Option<String> {
+        let shown = hidden || self.display.selection.is_some();
         let text = {
             let mut term = self.state.lock();
-            let text = term.selection_to_string().filter(|s| !s.is_empty());
+            let mut gesture = self.gesture();
+            let text = term
+                .selection_to_string()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    gesture
+                        .kept
+                        .as_ref()
+                        .filter(|_| shown)
+                        .map(|k| k.text.clone())
+                });
             if text.is_some() {
                 term.selection = None;
+                gesture.kept = None;
             }
             text
         };
@@ -554,7 +665,31 @@ impl Terminal {
         }
         text
     }
+    /// Whether a copy gesture would find text, without taking it.
+    pub fn has_selection(&self) -> bool {
+        self.display.selection.is_some() || self.gesture().kept.is_some()
+    }
+    /// Remember the selection at the end of a gesture, so it survives a redraw.
+    pub fn keep_selection(&self) {
+        let kept = {
+            let term = self.state.lock();
+            term.selection
+                .clone()
+                .zip(term.selection_to_string().filter(|s| !s.is_empty()))
+                .map(|(selection, text)| Kept {
+                    selection: Some(selection),
+                    text,
+                })
+        };
+        let mut gesture = self.gesture();
+        gesture.drag = None;
+        gesture.kept = kept;
+    }
     pub fn select_all(&self) {
+        self.select_everything();
+        self.keep_selection();
+    }
+    fn select_everything(&self) {
         let mut t = self.state.lock();
         let mut sel = Selection::new(
             SelectionType::Lines,
@@ -570,6 +705,10 @@ impl Terminal {
     }
     pub fn select(&self, r: usize, c: usize, side: Side, begin: Option<SelectionType>) {
         let mut term = self.state.lock();
+        let mut gesture = self.gesture();
+        if begin.is_some() {
+            gesture.kept = None;
+        }
         let vp = Point::new(
             r.min(term.screen_lines() - 1),
             Column(c.min(term.columns() - 1)),
@@ -577,9 +716,17 @@ impl Terminal {
         let pt = viewport_to_point(term.grid().display_offset(), vp);
         if let Some(ty) = begin {
             term.selection = Some(Selection::new(ty, pt, side));
-        } else if let Some(sel) = &mut term.selection {
-            sel.update(pt, side);
+        } else {
+            // A redraw may have dropped the selection while the button is held.
+            if term.selection.is_none() {
+                term.selection = gesture.drag.clone();
+            }
+            if let Some(sel) = &mut term.selection {
+                sel.update(pt, side);
+            }
         }
+        gesture.drag = term.selection.clone();
+        drop((term, gesture));
         self.proxy.wake();
     }
     /// Copy only invalidated rows. All layout and glyph rasterization happen
@@ -592,6 +739,7 @@ impl Terminal {
             return false;
         }
         let mut t = self.state.lock();
+        restore(&mut self.gesture().kept, &mut t);
         let rows = t.screen_lines();
         let d = &mut self.display;
         d.lines.resize_with(rows, Vec::new);
@@ -721,5 +869,165 @@ mod tests {
         proxy.send_event(load(ClipboardType::Clipboard, "second"));
         let read = proxy.0.read.lock().unwrap().take().unwrap();
         assert_eq!(read.reply("hi"), b"second:hi");
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    fn screen(text: &[u8]) -> (Term<VoidListener>, Processor) {
+        let mut term = Term::new(Config::default(), &Size::new(40, 6, 8, 16), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, text);
+        (term, parser)
+    }
+
+    fn kept(term: &mut Term<VoidListener>, line: i32, from: usize, to: usize) -> Option<Kept> {
+        let mut sel = Selection::new(
+            SelectionType::Simple,
+            Point::new(Line(line), Column(from)),
+            Side::Left,
+        );
+        sel.update(Point::new(Line(line), Column(to)), Side::Right);
+        term.selection = Some(sel.clone());
+        let text = term.selection_to_string().unwrap();
+        Some(Kept {
+            selection: Some(sel),
+            text,
+        })
+    }
+
+    #[test]
+    fn a_redraw_of_the_same_text_keeps_the_highlight() {
+        let (mut term, mut parser) = screen(b"prompt\r\nselect me please\r\nspinner 1");
+        let mut kept = kept(&mut term, 1, 7, 8);
+        assert_eq!(kept.as_ref().unwrap().text, "me");
+        // Ink erases and rewrites its lines on every spinner frame.
+        parser.advance(
+            &mut term,
+            b"\x1b[1A\r\x1b[2Kselect me please\r\n\x1b[2Kspinner 2",
+        );
+        assert!(term.selection.is_none(), "Alacritty drops it on erase");
+        restore(&mut kept, &mut term);
+        assert_eq!(term.selection_to_string().as_deref(), Some("me"));
+    }
+
+    #[test]
+    fn changed_text_is_not_highlighted_but_stays_copyable() {
+        let (mut term, mut parser) = screen(b"select me please");
+        let mut kept = kept(&mut term, 0, 7, 8);
+        parser.advance(&mut term, b"\r\x1b[2Kselect it please");
+        restore(&mut kept, &mut term);
+        assert!(term.selection.is_none());
+        assert_eq!(kept.unwrap().text, "me");
+    }
+
+    #[test]
+    fn a_clear_screen_and_identical_repaint_keeps_the_highlight() {
+        let (mut term, mut parser) = screen(b"one\r\ntwo\r\nthree");
+        let mut kept = kept(&mut term, 1, 0, 2);
+        parser.advance(&mut term, b"\x1b[H\x1b[2Jone\r\ntwo\r\nthree");
+        assert!(term.selection.is_none());
+        restore(&mut kept, &mut term);
+        assert_eq!(term.selection_to_string().as_deref(), Some("two"));
+    }
+
+    fn block(term: &mut Term<VoidListener>) -> Gesture {
+        let mut sel = Selection::new(
+            SelectionType::Block,
+            Point::new(Line(0), Column(50)),
+            Side::Right,
+        );
+        sel.update(Point::new(Line(1), Column(60)), Side::Right);
+        term.selection = Some(sel.clone());
+        let text = term.selection_to_string().unwrap();
+        Gesture {
+            kept: Some(Kept {
+                selection: Some(sel.clone()),
+                text,
+            }),
+            drag: Some(sel),
+        }
+    }
+
+    #[test]
+    fn a_narrower_grid_keeps_the_text_but_not_the_old_columns() {
+        let wide = Size::new(80, 6, 8, 16);
+        let mut term = Term::new(Config::default(), &wide, VoidListener);
+        let mut parser: Processor = Processor::new();
+        let row = |c: u8| [c; 80];
+        parser.advance(&mut term, &row(b'a'));
+        parser.advance(&mut term, b"\r\n");
+        parser.advance(&mut term, &row(b'b'));
+        let mut gesture = block(&mut term);
+        let text = gesture.kept.as_ref().unwrap().text.clone();
+        assert_eq!(text, format!("{}\n{}", "a".repeat(10), "b".repeat(10)));
+
+        resize_keeping(&mut gesture, &mut term, Size::new(40, 6, 8, 16));
+        restore(&mut gesture.kept, &mut term);
+        assert!(term.selection.is_none());
+        assert!(gesture.drag.is_none());
+        // This panicked when the old block was put back on 40 columns.
+        assert_eq!(term.selection_to_string(), None);
+        assert_eq!(gesture.kept.unwrap().text, text);
+    }
+
+    #[test]
+    fn a_taller_grid_keeps_the_highlight() {
+        let mut term = Term::new(Config::default(), &Size::new(80, 6, 8, 16), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, &[b'a'; 80]);
+        parser.advance(&mut term, b"\r\n");
+        parser.advance(&mut term, &[b'b'; 80]);
+        let mut gesture = block(&mut term);
+        let text = gesture.kept.as_ref().unwrap().text.clone();
+
+        resize_keeping(&mut gesture, &mut term, Size::new(80, 9, 8, 16));
+        term.selection = None;
+        restore(&mut gesture.kept, &mut term);
+        assert_eq!(term.selection_to_string(), Some(text));
+        assert!(gesture.drag.is_some());
+    }
+
+    #[test]
+    fn a_taller_grid_keeps_a_selection_a_redraw_had_hidden() {
+        let mut term = Term::new(Config::default(), &Size::new(80, 6, 8, 16), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, &[b'a'; 80]);
+        parser.advance(&mut term, b"\r\n");
+        parser.advance(&mut term, &[b'b'; 80]);
+        let mut gesture = block(&mut term);
+        let text = gesture.kept.as_ref().unwrap().text.clone();
+        // A program redraw dropped Alacritty's copy just before the resize.
+        term.selection = None;
+        resize_keeping(&mut gesture, &mut term, Size::new(80, 9, 8, 16));
+        restore(&mut gesture.kept, &mut term);
+        assert_eq!(term.selection_to_string(), Some(text));
+    }
+
+    #[test]
+    fn a_hidden_selection_moves_with_the_content_through_scrollback() {
+        // The cursor sits on the last line, so a shorter grid pushes the top
+        // lines into the scrollback and a taller one brings them back.
+        let (mut term, mut parser) = screen(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+        let mut gesture = Gesture {
+            kept: kept(&mut term, 4, 0, 3),
+            drag: None,
+        };
+        assert_eq!(gesture.kept.as_ref().unwrap().text, "five");
+        for lines in [4, 6, 3] {
+            // Streaming output redrew the screen and dropped Alacritty's copy.
+            parser.advance(&mut term, b"\x1b[s\x1b[u");
+            term.selection = None;
+            resize_keeping(&mut gesture, &mut term, Size::new(40, lines, 8, 16));
+            restore(&mut gesture.kept, &mut term);
+            assert_eq!(
+                term.selection_to_string().as_deref(),
+                Some("five"),
+                "{lines} lines"
+            );
+        }
     }
 }

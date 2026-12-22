@@ -112,6 +112,7 @@ impl Tab {
         self.term.resize(size);
         let palette = p.palette();
         self.term.palette(palette);
+        self.pointer.painted = self.term.display.selection.is_some();
         self.term.refresh();
         if self.draft.is_some()
             && self.term.display.text().contains(" >")
@@ -886,7 +887,7 @@ impl Tabs {
             if w::tool(ui, p, Icon::Copy, "Copy selection    Ctrl+Shift+C").clicked()
                 && let Some(t) = self.current()
             {
-                t.copy(ui.ctx());
+                t.copy(ui.ctx(), true);
             }
             for (stacked, icon, hint) in [
                 (true, Icon::Layers, "Split above and below    Ctrl+Shift+E"),
