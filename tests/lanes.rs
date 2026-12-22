@@ -108,7 +108,7 @@ fn await_state(term: &mut Terminal, reason: &str, test: impl Fn(&Terminal) -> bo
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(15),
+            start.elapsed() < pirogue::PATIENCE,
             "Timed out waiting for {reason}"
         );
         std::thread::sleep(Duration::from_millis(25));
@@ -177,11 +177,25 @@ fn bound_shell_notifies_across_a_window_move() {
     });
     let (tx, rx) = crossbeam_channel::bounded(1);
     term.move_window(tx);
-    rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    term.type_bytes(b"lane notify waiting --progress 32\r".to_vec());
-    await_state(&mut term, "bound pulse", |_| {
-        store.list().unwrap()[0].status.pulse.is_some()
+    rx.try_recv()
+        .expect("moving a terminal wakes its new window at once");
+    // The marker prints only after `lane notify` succeeds, and a failure
+    // returns to a prompt that shows its status. Either way the CLI has
+    // exited, so the store is read once, after its last write.
+    term.type_bytes(b"lane notify waiting --progress 32 && echo notify''-done\r".to_vec());
+    await_state(&mut term, "lane notify to finish", |t| {
+        t.display
+            .text()
+            .lines()
+            .any(|s| s.trim() == "notify-done" || s.ends_with("] >"))
     });
+    let screen = term.display.text();
+    // Only the CLI's own messages. Other lines can contain private paths.
+    let errors: Vec<_> = screen.lines().filter(|s| s.starts_with("piro")).collect();
+    assert!(
+        screen.lines().any(|s| s.trim() == "notify-done"),
+        "lane notify failed: {errors:?}"
+    );
     let status = store.list().unwrap()[0].status.clone();
     assert_eq!(status.phase, Phase::Live);
     assert_eq!(status.pulse.unwrap().signal, Signal::Waiting);

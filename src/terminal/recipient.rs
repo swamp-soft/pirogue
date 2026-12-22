@@ -254,9 +254,79 @@ fn describe(root: u32, lookup: impl Fn(u32) -> Option<Process>) -> Option<String
     Some(label(&process.name, target.pid))
 }
 
+/// What Windows says about when a process started.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// In 100 ns units since 1601, by the system clock.
+    At(u64),
+    /// No process has this ID any more.
+    Gone,
+    /// The process exists but will not say, as when it belongs to another user.
+    Unknown,
+}
+
+/// The children of `parent` among those Toolhelp lists for it. Toolhelp keeps
+/// the parent ID each process had at launch, and Windows reuses IDs, so a
+/// program left over from an earlier holder of the ID, such as the compiler
+/// helper vctip.exe, would otherwise look like a child of a new shell. A real
+/// child starts no earlier than its parent.
+///
+/// Leave out only a process that has ended or that started before `parent`.
+/// One that cannot be placed stays, so a paste or the close dialog never
+/// mistakes a shell that is running something for an idle one.
+///
+/// Start times come from the system clock. If it is set back while a shell
+/// runs, programs the shell starts before the clock catches up are left out.
+#[cfg(any(windows, test))]
+fn started_after(parent: u32, listed: &[u32], started: impl Fn(u32) -> Start) -> Vec<u32> {
+    if listed.is_empty() {
+        return Vec::new();
+    }
+    let born = started(parent);
+    listed
+        .iter()
+        .copied()
+        .filter(|&pid| {
+            pid != parent
+                && match (born, started(pid)) {
+                    (_, Start::Gone) => false,
+                    (Start::At(born), Start::At(t)) => t >= born,
+                    _ => true,
+                }
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn started(pid: u32) -> Start {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME},
+        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let mut times = [FILETIME::default(); 4];
+    // SAFETY: the handle is used only inside this block and closed once. The
+    // four FILETIME values are writable locals that outlive the call.
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => handle,
+            // How OpenProcess reports an ID that no process has.
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Start::Gone,
+            Err(_) => return Start::Unknown,
+        };
+        let [created, exited, kernel, user] = &mut times;
+        let read = GetProcessTimes(handle, created, exited, kernel, user);
+        let _ = CloseHandle(handle);
+        if read.is_err() {
+            return Start::Unknown;
+        }
+    }
+    Start::At(u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
+}
+
 #[cfg(windows)]
 fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
-    use std::collections::HashMap;
+    use std::{cell::RefCell, collections::HashMap};
     use windows::Win32::{
         Foundation::{CloseHandle, ERROR_NO_MORE_FILES},
         System::Diagnostics::ToolHelp::*,
@@ -298,10 +368,19 @@ fn process_lookup() -> io::Result<impl Fn(u32) -> Option<Process>> {
             return Err(io::Error::other(e));
         }
     }
+    // Read each start once, so that repeated lookups in one snapshot agree.
+    let starts = RefCell::new(HashMap::new());
+    let started = move |pid| {
+        *starts
+            .borrow_mut()
+            .entry(pid)
+            .or_insert_with(|| started(pid))
+    };
     Ok(move |pid| {
+        let listed = children.get(&pid).map_or(&[][..], Vec::as_slice);
         Some(Process {
             name: entries.get(&pid)?.clone(),
-            children: children.get(&pid).cloned().unwrap_or_default(),
+            children: started_after(pid, listed, &started),
         })
     })
 }
@@ -441,5 +520,92 @@ mod tests {
         assert_eq!(Client::Claude.shortcut().unwrap().1, b"\x16");
         assert!(Client::Monitor.shortcut().is_none());
         assert!(Client::Other.shortcut().is_none());
+    }
+
+    #[test]
+    fn a_process_started_before_its_listed_parent_is_not_its_child() {
+        // Process 10 started at 100. Process 12 started at 50, so it was the
+        // child of an earlier process 10. Process 13 has ended. Nobody can say
+        // when process 15 started.
+        let started = |pid| match pid {
+            10 => Start::At(100),
+            11 => Start::At(150),
+            12 => Start::At(50),
+            14 => Start::At(100),
+            15 => Start::Unknown,
+            _ => Start::Gone,
+        };
+        assert_eq!(
+            started_after(10, &[11, 12, 13, 14, 15, 10], started),
+            [11, 14, 15]
+        );
+        assert!(started_after(10, &[], |_| panic!("nothing to check")).is_empty());
+        // Without the parent's own start, only an ended process is ruled out.
+        for parent in [15, 99] {
+            assert_eq!(started_after(parent, &[11, 12, 13], started), [11, 12]);
+        }
+        // A shell whose only real child is an agent still reaches the agent
+        // when a leftover process carries the shell's ID as its parent.
+        let lookup = |pid| {
+            let (name, listed): (&str, &[u32]) = match pid {
+                10 => ("pwsh.exe", &[12, 11]),
+                11 => ("codex.exe", &[]),
+                12 => ("vctip.exe", &[]),
+                _ => return None,
+            };
+            Some(Process {
+                name: name.into(),
+                children: started_after(pid, listed, started),
+            })
+        };
+        assert_eq!(identify(10, lookup).client, Client::Codex);
+        assert_eq!(describe(10, lookup).unwrap(), "codex.exe  ·  PID 11");
+        // A program that will not say when it started still keeps a paste
+        // from being taken for one into an idle shell.
+        let lookup = |pid| {
+            let (name, listed): (&str, &[u32]) = match pid {
+                10 => ("pwsh.exe", &[15]),
+                15 => ("installer.exe", &[]),
+                _ => return None,
+            };
+            Some(Process {
+                name: name.into(),
+                children: started_after(pid, listed, started),
+            })
+        };
+        assert_eq!(identify(10, lookup).client, Client::Other);
+        assert_eq!(describe(10, lookup).unwrap(), "installer.exe  ·  PID 15");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_child_is_listed_under_this_process() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let system = std::env::var_os("SystemRoot").unwrap();
+        // cmd reads commands from the pipe, so it runs until the pipe closes.
+        let mut child = Command::new(std::path::Path::new(&system).join(r"System32\cmd.exe"))
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let found = process_lookup().unwrap()(me).unwrap();
+        let own = started(me);
+        let theirs = started(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(found.children.contains(&child.id()), "{:?}", found.children);
+        let (Start::At(own), Start::At(theirs)) = (own, theirs) else {
+            panic!("{own:?} {theirs:?}");
+        };
+        assert!(theirs >= own);
+        assert_eq!(started(u32::MAX - 3), Start::Gone);
+        // The System process always exists, though only some accounts may open it.
+        assert_ne!(started(4), Start::Gone);
     }
 }

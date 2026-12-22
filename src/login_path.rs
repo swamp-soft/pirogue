@@ -121,6 +121,15 @@ fn kill_group(_leader: u32) {}
 /// that left the group still holds the pipe; it never touches the environment, and None tells the
 /// caller to leave the environment alone.
 pub fn read_login_path(shell: &Path, timeout: Duration) -> Option<String> {
+    read_login_path_until(shell, |outcome| outcome.recv_timeout(timeout).ok())
+}
+
+/// [`read_login_path`] with `wait` deciding when the time runs out: it returns what the reader
+/// sent, or None to give up. A test can give up at a known point in a shell's script this way.
+fn read_login_path_until(
+    shell: &Path,
+    wait: impl FnOnce(&mpsc::Receiver<Vec<u8>>) -> Option<Vec<u8>>,
+) -> Option<String> {
     let marker = new_marker();
     // printenv reports the exported PATH, which every shell, fish included, joins with colons.
     // Full paths keep the probe working whatever PATH the startup files leave; `command printf`
@@ -153,11 +162,11 @@ pub fn read_login_path(shell: &Path, timeout: Duration) -> Option<String> {
         }
         let _ = done.send(buffer);
     });
-    let received = outcome.recv_timeout(timeout);
+    let received = wait(&outcome);
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
-    let buffer = received.ok()?;
+    let buffer = received?;
     reader.join().ok()?;
     if buffer.len() > LIMIT {
         return None;
@@ -231,6 +240,7 @@ pub fn finder_login_path() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PATIENCE;
     use std::time::Instant;
 
     const MARK: &str = "__PIROGUE_LOGIN_PATH_00000000000000aa__";
@@ -239,22 +249,72 @@ mod tests {
         format!("{MARK}{path}\n{MARK}").into_bytes()
     }
 
+    /// An executable shell script. It finds its own path in `$0`, so a body writes what the test
+    /// reads back to a file beside it, such as `$0.job`, and never has to quote a path.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Another process writes the file. A descriptor opened for writing here could be copied
+        // into a child that another test is starting, and until that child execs, running the
+        // script fails with ETXTBSY.
+        let written = Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh"])
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(written.success());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 
+    /// The file that `shell`, a [`script`], names `$0.{extension}`.
+    fn beside(shell: &Path, extension: &str) -> PathBuf {
+        let mut name = shell.as_os_str().to_owned();
+        name.push(".");
+        name.push(extension);
+        name.into()
+    }
+
+    /// The process ID that a script wrote to `file` with `echo $! > file`, once the whole line
+    /// is there, or None if it is not there within [`PATIENCE`].
+    fn job_id(file: &Path) -> Option<u32> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(file)
+                && let Some(line) = text.strip_suffix('\n')
+            {
+                return line.parse().ok();
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Whether `pid` is gone or only waiting to be reaped.
-    fn stopped(pid: &str) -> bool {
+    fn stopped(pid: u32) -> bool {
         let out = Command::new("ps")
-            .args(["-o", "stat=", "-p", pid.trim()])
+            .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
             .unwrap();
         let stat = String::from_utf8_lossy(&out.stdout);
         stat.trim().is_empty() || stat.trim_start().starts_with('Z')
+    }
+
+    /// Whether `pid` stops within [`PATIENCE`]. A killed process runs until the system schedules
+    /// its exit, and macOS shows one that is exiting with an E flag, so one look can catch it
+    /// still running.
+    fn stops(pid: u32) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        while !stopped(pid) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
     }
 
     #[test]
@@ -371,20 +431,19 @@ mod tests {
     #[test]
     fn read_login_path_runs_an_interactive_login_shell_with_the_import_off() {
         let tmp = tempfile::tempdir().unwrap();
-        let seen = tmp.path().join("seen");
         let shell = script(
             tmp.path(),
             "shell",
             &format!(
-                "printf '%s %s %s %s' \"$1\" \"$2\" \"$3\" \"${OPT_OUT}\" > '{}'\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\"",
-                seen.display()
+                "printf '%s %s %s %s' \"$1\" \"$2\" \"$3\" \"${OPT_OUT}\" > \"$0.seen\"\necho 'Welcome'\nPATH=/opt/x/bin:/usr/bin /bin/sh -c \"$4\""
             ),
         );
         assert_eq!(
-            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/x/bin:/usr/bin")
         );
-        assert_eq!(std::fs::read_to_string(seen).unwrap(), "-l -i -c 0");
+        let seen = std::fs::read_to_string(beside(&shell, "seen")).unwrap();
+        assert_eq!(seen, "-l -i -c 0");
     }
 
     #[test]
@@ -399,7 +458,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/x/bin")
         );
     }
@@ -414,65 +473,85 @@ mod tests {
             "exec /bin/zsh -f -c \"PATH=/opt/none; $4\"",
         );
         assert_eq!(
-            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/none")
         );
     }
 
     #[test]
-    fn read_login_path_gives_up_on_a_slow_shell_and_stops_its_jobs() {
+    fn read_login_path_gives_up_on_a_slow_shell() {
+        // This shell would answer after five minutes, so None shows that the probe gave up first,
+        // and the elapsed time that it waited for the whole timeout.
         let tmp = tempfile::tempdir().unwrap();
-        let pid = tmp.path().join("job");
+        let shell = script(tmp.path(), "slow", "sleep 300\n/bin/sh -c \"$4\"");
+        let timeout = Duration::from_millis(500);
+        let started = Instant::now();
+        assert_eq!(read_login_path(&shell, timeout), None);
+        assert!(started.elapsed() >= timeout);
+    }
+
+    #[test]
+    fn read_login_path_stops_the_jobs_of_a_shell_it_gives_up_on() {
+        let tmp = tempfile::tempdir().unwrap();
         let shell = script(
             tmp.path(),
             "slow",
-            &format!(
-                "sleep 30 &\necho $! > '{}'\nsleep 5\n/bin/sh -c \"$4\"",
-                pid.display()
-            ),
+            "sleep 300 &\necho $! > \"$0.job\"\nsleep 300\n/bin/sh -c \"$4\"",
         );
-        let started = Instant::now();
-        assert_eq!(read_login_path(&shell, Duration::from_millis(500)), None);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(stopped(&std::fs::read_to_string(pid).unwrap()));
+        // The time runs out once the shell has started its job, however long it takes to get
+        // there, so there is always a job to stop.
+        let mut pid = None;
+        let result = read_login_path_until(&shell, |_| {
+            pid = job_id(&beside(&shell, "job"));
+            None
+        });
+        assert_eq!(result, None);
+        let pid = pid.expect("the shell never started its job");
+        assert!(stops(pid), "job {pid} is still running");
     }
 
     #[test]
     fn read_login_path_ignores_a_failing_shell() {
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(tmp.path(), "broken", "exit 1");
-        assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
+        let shell = script(tmp.path(), "broken", ": > \"$0.ran\"\nexit 1");
+        assert_eq!(read_login_path(&shell, PATIENCE), None);
+        assert!(beside(&shell, "ran").exists(), "the shell never ran");
     }
 
     #[test]
     fn read_login_path_returns_once_the_markers_arrive_and_stops_leftover_jobs() {
-        // A startup file can leave a background job holding the output open.
+        // A startup file can leave a background job holding the output open. This one holds it
+        // past the timeout, so only a probe that stops at the markers can return the PATH.
         let tmp = tempfile::tempdir().unwrap();
-        let pid = tmp.path().join("job");
         let shell = script(
             tmp.path(),
             "holder",
-            &format!(
-                "sleep 30 &\necho $! > '{}'\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
-                pid.display()
-            ),
+            "sleep 300 &\necho $! > \"$0.job\"\nPATH=/opt/y/bin /bin/sh -c \"$4\"",
         );
-        let started = Instant::now();
         assert_eq!(
-            read_login_path(&shell, Duration::from_secs(3)).as_deref(),
+            read_login_path(&shell, PATIENCE).as_deref(),
             Some("/opt/y/bin")
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(stopped(&std::fs::read_to_string(pid).unwrap()));
+        // The shell wrote the job's ID before the markers.
+        let pid = job_id(&beside(&shell, "job")).unwrap();
+        assert!(stops(pid), "job {pid} is still running");
     }
 
     #[test]
     fn read_login_path_stops_at_the_markers_when_the_value_is_unusable() {
+        // The job holds the output open past the timeout. A probe that read on would return
+        // only when the time ran out.
         let tmp = tempfile::tempdir().unwrap();
-        let shell = script(tmp.path(), "empty", "sleep 5 &\nPATH=. /bin/sh -c \"$4\"");
+        let shell = script(
+            tmp.path(),
+            "empty",
+            "sleep 300 &\necho $! > \"$0.job\"\nPATH=. /bin/sh -c \"$4\"",
+        );
         let started = Instant::now();
-        assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(read_login_path(&shell, PATIENCE), None);
+        assert!(started.elapsed() < PATIENCE);
+        // A shell that never ran would give None at once too, without a job.
+        assert!(beside(&shell, "job").exists(), "the shell never ran");
     }
 
     #[test]
@@ -481,9 +560,10 @@ mod tests {
         let shell = script(
             tmp.path(),
             "chatty",
-            "head -c 300000 /dev/zero | tr '\\0' 'a'\nPATH=/opt/z/bin /bin/sh -c \"$4\"",
+            ": > \"$0.ran\"\nhead -c 300000 /dev/zero | tr '\\0' 'a'\nPATH=/opt/z/bin /bin/sh -c \"$4\"",
         );
-        assert_eq!(read_login_path(&shell, Duration::from_secs(3)), None);
+        assert_eq!(read_login_path(&shell, PATIENCE), None);
+        assert!(beside(&shell, "ran").exists(), "the shell never ran");
     }
 
     #[test]
@@ -501,7 +581,7 @@ mod tests {
                 opt_out.map(OsString::from),
                 Some(shell.clone().into()),
                 current,
-                Duration::from_secs(3),
+                PATIENCE,
             )
         };
         assert_eq!(

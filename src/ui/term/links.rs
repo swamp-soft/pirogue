@@ -98,6 +98,12 @@ impl Links {
     fn needs_worker(&self) -> bool {
         self.key.is_some() && self.job.is_none() && self.job_key != self.key
     }
+    /// Whether the cell under the pointer has its answer, link or not: it
+    /// holds no candidate, or a worker answered for it and none is running.
+    #[cfg(test)]
+    pub(super) fn answered(&self) -> bool {
+        self.job.is_none() && (self.key.is_none() || self.job_key == self.key)
+    }
 }
 
 impl Tab {
@@ -240,16 +246,21 @@ mod tests {
         Job::start("test", move |_| Ok(found))
     }
 
-    /// Reap until the worker reports back, bounded so a bug cannot hang the test.
+    /// Reap until the worker reports back. A sleep of 1 ms can last 15 ms on
+    /// Windows, so a count of tries is no bound.
     fn settle(links: &mut Links) {
-        for _ in 0..1000 {
+        let start = std::time::Instant::now();
+        loop {
             links.reap();
             if links.job.is_none() {
                 return;
             }
+            assert!(
+                start.elapsed() < pirogue::PATIENCE,
+                "the worker did not report back"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("worker did not report back");
     }
 
     #[test]

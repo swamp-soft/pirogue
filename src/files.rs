@@ -56,6 +56,27 @@ pub(crate) fn open_enumerated(path: &Path) -> io::Result<(File, u64)> {
     Ok((file, after.len()))
 }
 
+/// Move a finished temporary file over `target` in one step. Readers see the
+/// old contents or the new ones, and a reader that already has the old file
+/// open keeps it. The caller writes the file first, and syncs it too when the
+/// contents must survive a power loss.
+///
+/// `NamedTempFile::persist` calls MoveFileExW on Windows, which refuses to
+/// replace a file that another handle has open, even one opened with
+/// FILE_SHARE_DELETE as the standard library and `regular` do. In that case
+/// `std::fs::rename` retries with POSIX semantics, which replace an open file
+/// on Windows 10 1607 or later where the volume supports them, as NTFS does.
+/// On other volumes, such as FAT, replacing an open file still fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    // Close our handle and clear FILE_ATTRIBUTE_TEMPORARY, as persist does.
+    let kept = tmp.into_temp_path().keep().map_err(|e| e.error)?;
+    std::fs::rename(&kept, target).inspect_err(|_| {
+        // Nothing else knows this random name. Leave the target as it was.
+        let _ = std::fs::remove_file(&kept);
+    })
+}
+
 pub fn read_limited(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader
@@ -264,6 +285,40 @@ mod tests {
     fn readers_enforce_input_limits() {
         assert!(read_limited(&b"abc"[..], 2).is_err());
         assert_eq!(read_limited(&b"abc"[..], 3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn replacing_a_file_that_a_reader_holds_open() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("state");
+        fs::write(&target, "old").unwrap();
+        // Another window that polls the file opens it like this. Windows checks
+        // sharing by handle, so a second handle here is refused or allowed as
+        // that window's would be. This needs a temporary folder on NTFS or ReFS.
+        let mut reader = regular(&target).unwrap();
+        let mut tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        tmp.write_all(b"new").unwrap();
+        replace(tmp, &target).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old");
+        drop(reader);
+
+        // A refused replacement removes its temporary file.
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), "").unwrap();
+        let tmp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        assert!(replace(tmp, &folder).is_err());
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["folder", "state"]);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
 
     #[cfg(unix)]

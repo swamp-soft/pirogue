@@ -7,7 +7,7 @@ use std::{
 
 fn wait(term: &mut Terminal, check: impl Fn(&Terminal) -> bool, reason: &str) {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < pirogue::PATIENCE {
         term.refresh();
         if check(term) {
             return;
@@ -23,6 +23,41 @@ fn wait(term: &mut Terminal, check: impl Fn(&Terminal) -> bool, reason: &str) {
     );
 }
 
+/// Copy an executable from another process. Written here, the copy's open
+/// descriptor could reach a child that another test thread is forking, and on
+/// Linux running the copy fails with "Text file busy" until that child execs.
+fn copy_exe(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    assert!(
+        std::process::Command::new("cp")
+            .arg(from)
+            .arg(to)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(not(unix))]
+    std::fs::copy(from, to).unwrap();
+}
+
+/// Whether Piro waits at a prompt, below the last line containing `after`,
+/// with `status` before the " > " and `input` typed after it.
+fn waiting(term: &Terminal, after: &str, status: &str, input: &str) -> bool {
+    let text = term.display.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let prompt = format!("{status} > {input}");
+    lines
+        .iter()
+        .rposition(|l| l.contains(after))
+        .is_some_and(|at| {
+            at + 1 < lines.len() && lines[lines.len() - 1].ends_with(prompt.trim_end())
+        })
+}
+
 #[test]
 fn native_shell_survives_resize_and_interrupt() {
     pirogue::initialize_process().unwrap();
@@ -35,7 +70,7 @@ fn native_shell_survives_resize_and_interrupt() {
     } else {
         "piro tool"
     });
-    std::fs::copy(env!("CARGO_BIN_EXE_piro"), &exe).unwrap();
+    copy_exe(Path::new(env!("CARGO_BIN_EXE_piro")), &exe);
     let (tx, _rx) = crossbeam_channel::bounded(1);
     let p = Palette::new([0; 16], 0xffffff, 0, 0xffffff);
     let mut term = Terminal::start(
@@ -71,11 +106,27 @@ fn native_shell_survives_resize_and_interrupt() {
     // A copy dismisses the selection, so the next Ctrl+C interrupts.
     assert_eq!(term.copy_and_clear().as_deref(), Some("test1234"));
     assert_eq!(term.copy(), None);
+    // Each step waits for what the shell shows. Ctrl+C is a key only while
+    // the line editor reads input, so it goes once the typed line is echoed.
+    wait(
+        &mut term,
+        |s| waiting(s, "test1234", "", ""),
+        "the prompt after the pipeline",
+    );
     term.resize(Size::new(81, 19, 10, 20));
     term.type_bytes(b"echo discard".to_vec());
-    std::thread::sleep(Duration::from_millis(170));
+    wait(
+        &mut term,
+        |s| waiting(s, "test1234", "", "echo discard"),
+        "the typed line",
+    );
     term.type_bytes(vec![3]);
-    std::thread::sleep(Duration::from_millis(180));
+    // The next prompt shows the status of the interrupted line.
+    wait(
+        &mut term,
+        |s| waiting(s, "> echo discard", " [130]", ""),
+        "the prompt after Ctrl+C",
+    );
     term.type_bytes(b"echo after''interrupt\r".to_vec());
     wait(
         &mut term,
@@ -87,6 +138,7 @@ fn native_shell_survives_resize_and_interrupt() {
         },
         "second prompt",
     );
+    assert!(!term.display.text().lines().any(|l| l.trim() == "discard"));
     assert_eq!(term.display.lines.len(), 19);
     assert_eq!(term.display.lines[0].len(), 81);
     term.type_bytes(b"exit\r".to_vec());

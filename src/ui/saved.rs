@@ -9,7 +9,7 @@ use eframe::egui;
 use pirogue::files::{absolute, unsafe_char};
 #[cfg(not(target_arch = "wasm32"))]
 use pirogue::{
-    files::{read_limited, regular},
+    files::{read_limited, regular, replace},
     state::{lock, private, root},
 };
 use std::{
@@ -175,7 +175,7 @@ impl Store {
         }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(saved.render().as_bytes())?;
-        tmp.persist(self.file()).map_err(|e| e.error)?;
+        replace(tmp, &self.file())?;
         Ok(())
     }
 }

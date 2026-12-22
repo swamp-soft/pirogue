@@ -607,24 +607,42 @@ mod tests {
     }
     #[test]
     fn a_private_cd_is_not_remembered() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("secret-project");
+        // cd changes the working directory of the whole process, which every test thread shares,
+        // so the scenario runs in a copy of this test binary of its own.
+        const CHILD: &str = "PIROGUE_PRIVATE_CD_ROOT";
+        let Some(root) = env::var_os(CHILD) else {
+            let root = tempfile::tempdir().unwrap();
+            let out = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "shell::tests::a_private_cd_is_not_remembered"])
+                .env(CHILD, root.path())
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        };
+        let root = PathBuf::from(root);
+        let folder = root.join("secret-project");
         std::fs::create_dir_all(&folder).unwrap();
-        let state = root.path().join("state").join("shell");
-        let here = env::current_dir().unwrap();
+        let state = root.join("state").join("shell");
+        let saved = state.join("folders-v1.tsv");
         let mut session = Session {
-            places: Some(jump::Places::at(state.clone())),
+            places: Some(jump::Places::at(state)),
             private: true,
             ..Session::default()
         };
-        let line = format!("cd {}", folder.display());
-        let result = session.execute(&line);
-        env::set_current_dir(&here).unwrap();
-        result.unwrap();
-        assert!(
-            !state.join("folders-v1.tsv").exists(),
-            "a private cd was remembered"
+        let line = format!("cd {}", quoted(folder.to_str().unwrap()).unwrap());
+        session.execute(&line).unwrap();
+        assert_eq!(
+            env::current_dir().unwrap().canonicalize().unwrap(),
+            folder.canonicalize().unwrap()
         );
+        assert!(!saved.exists(), "a private cd was remembered");
+        // The same cd in a session that is not private is remembered, in the file checked above.
+        session.private = false;
+        session.execute(&line).unwrap();
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("secret-project"), "{text}");
     }
 
     #[test]
