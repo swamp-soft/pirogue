@@ -1177,17 +1177,15 @@ mod tests {
             cell_height: 16,
         };
         let args = ["/d".to_string(), "/k".to_string()];
-        let session = Session::spawn(&cmd, &args, &std::env::temp_dir(), &HashMap::new(), size)
-            .expect("cmd starts");
+        let env = HashMap::from([("PROMPT".to_string(), "ready$G".to_string())]);
+        let session =
+            Session::spawn(&cmd, &args, &std::env::temp_dir(), &env, size).expect("cmd starts");
         // conhost can miss the end of a console closed while its client is
         // still starting, and the session then waits five seconds for it.
         // conhost writes before cmd runs, so wait for the prompt itself.
         let start = std::time::Instant::now();
         while !session.output.lock().bytes.contains(&b'>') {
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(30),
-                "cmd shows a prompt"
-            );
+            assert!(start.elapsed() < crate::PATIENCE, "cmd shows a prompt");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         // Two sets of handles on the same objects, so a value can be replaced

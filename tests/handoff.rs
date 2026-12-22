@@ -5,7 +5,10 @@
 //! close it. A second test abandons a handoff and resumes the original.
 #![cfg(windows)]
 
-use pirogue::terminal::{Palette, Parcel, Size, Terminal};
+use pirogue::{
+    PATIENCE,
+    terminal::{Palette, Parcel, Size, Terminal},
+};
 use std::{
     io::{Read, Write},
     os::windows::io::AsRawHandle,
@@ -33,7 +36,7 @@ fn palette() -> Palette {
 
 fn wait(term: &mut Terminal, check: impl Fn(&Terminal) -> bool, reason: &str) {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(15) {
+    while start.elapsed() < PATIENCE {
         term.refresh();
         if check(term) {
             return;
@@ -197,7 +200,7 @@ fn a_live_shell_moves_to_another_process() {
     assert!(report.contains("new command ran"), "{report}");
     assert!(report.contains("closed"), "{report}");
     assert!(
-        shell_process.ends_within(Duration::from_secs(15)),
+        shell_process.ends_within(PATIENCE),
         "closing the adopted tab ends the shell"
     );
 }
@@ -257,7 +260,7 @@ fn an_abandoned_handoff_resumes_the_original() {
     let (name, opened) = gate();
     term.type_bytes(format!("cmd /d /c \"set /p x=<{name} & echo still here\"\r").into_bytes());
     let (reader, mut pipe) = opened
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(PATIENCE)
         .expect("the command opens the pipe")
         .expect("the pipe reports its reader");
     let reader = Process::open(reader);
@@ -269,10 +272,7 @@ fn an_abandoned_handoff_resumes_the_original() {
     // The command prints and exits while the session is frozen.
     pipe.write_all(b"go\r\n").unwrap();
     drop(pipe);
-    assert!(
-        reader.ends_within(Duration::from_secs(15)),
-        "the released command ends"
-    );
+    assert!(reader.ends_within(PATIENCE), "the released command ends");
     term.resume(out).unwrap();
     wait(
         &mut term,

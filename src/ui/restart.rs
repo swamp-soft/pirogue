@@ -1063,7 +1063,7 @@ mod tests {
         // still hold the image it just watched start, so wait for that.
         let start = std::time::Instant::now();
         while let Err(e) = remove_unused(&d) {
-            assert!(start.elapsed() < Duration::from_secs(30), "{e}");
+            assert!(start.elapsed() < pirogue::PATIENCE, "{e}");
             assert!(d.join("pirogue.exe").exists() && d.join("piro.exe").exists());
             std::thread::sleep(Duration::from_millis(50));
         }
