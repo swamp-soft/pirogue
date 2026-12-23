@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 · Restart and copy
 
 - **Restart without closing tabs.** On Windows, **Restart Pirogue** in the command palette starts a fresh Pirogue, hands it every live terminal and closes the old one. Programs keep running with their screen, scrollback, splits and lanes, and windows return to their places and pages. **Another build…** runs a different build the same way. If the new process cannot take over, nothing moves.
 - **Copying reaches the system clipboard again.** Since the egui 0.38 update, copies from terminals, Files and text fields stayed inside Pirogue. A selection also survives agent interfaces that redraw the screen, and Ctrl+C copies what you last saw highlighted instead of interrupting. On Windows the clipboard is written off the UI thread with retries, and the status bar reports the copy or names the program holding the clipboard.
