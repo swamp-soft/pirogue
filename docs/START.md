@@ -22,7 +22,7 @@ Place the release archive and its `.sha256` file in the same folder. In each com
 Check **Apple menu → About This Mac** for the chip. In Terminal, choose the matching archive. The example uses Apple Silicon. For Intel replace `aarch64` with `x86_64`.
 
 ```sh
-VERSION=0.3.1 # Change to the downloaded release.
+VERSION=0.4.0 # Change to the downloaded release.
 archive="pirogue-v${VERSION}-aarch64-apple-darwin.zip"
 shasum -a 256 -c "$archive.sha256" && ditto -x -k "$archive" pirogue-preview
 ```
@@ -62,7 +62,7 @@ The PATH change lasts for this shell. Launch **Pirogue** from Finder to try the 
 For a portable setup, use PowerShell in the download folder. Extract into an empty directory.
 
 ```powershell
-$VERSION = '0.3.1' # Change to the downloaded release.
+$VERSION = '0.4.0' # Change to the downloaded release.
 $zip = "pirogue-v${VERSION}-x86_64-pc-windows-msvc.zip"
 $expected = (Get-Content -LiteralPath "$zip.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw 'Digest mismatch' }
@@ -79,7 +79,7 @@ If you have the optional suite MSI, close the suite after your jobs finish, then
 Use a glibc-based x86-64 distribution. The desktop needs OpenGL and X11 or Wayland. Use `piro shell` on a headless machine.
 
 ```sh
-VERSION=0.3.1 # Change to the downloaded release.
+VERSION=0.4.0 # Change to the downloaded release.
 archive="pirogue-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 sha256sum -c "$archive.sha256" && mkdir pirogue-preview && tar xzf "$archive" -C pirogue-preview
 cd pirogue-preview
