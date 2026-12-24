@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 · Closing windows
 
 - **Closing a window no longer ends the others.** On Windows with Intel graphics, closing one of several windows, for example after dragging its last tab to another one, could crash Pirogue and end every terminal.
 - The tooltip of a web link names the site it opens. An address such as `https://bank.example@other.example` could pass for another site.

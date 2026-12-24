@@ -658,7 +658,8 @@ impl Session {
                 Ok(process) => process,
                 Err(e) => {
                     // Closing waits for conhost, up to five seconds, and this can be the UI
-                    // thread. If no thread starts, dropping the owned handles ends conhost too.
+                    // thread. If no thread starts either, an owned console ends as its handles
+                    // drop, and one that only Windows can close stays until Pirogue exits.
                     let _ = std::thread::Builder::new()
                         .name("console close".into())
                         .spawn(move || console.close());

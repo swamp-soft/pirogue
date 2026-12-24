@@ -34,9 +34,6 @@ pub struct Desktop {
     state: Arc<Mutex<Windows>>,
     /// Save the front window's preferences on exit.
     persist: bool,
-    /// The windows besides the root one that the last root pass showed.
-    #[cfg(windows)]
-    shown: Vec<Id>,
 }
 
 struct Window {
@@ -125,8 +122,6 @@ impl Desktop {
                 arrival: None,
             })),
             persist,
-            #[cfg(windows)]
-            shown: Vec::new(),
         }
     }
 }
@@ -183,20 +178,14 @@ impl eframe::App for Desktop {
                 }
             });
         }
-        // eframe closes the windows missing here as soon as this pass ends. A pass that will be
-        // repeated closes nothing, and the next one may still use OpenGL.
+        // eframe closes the windows it still has and this pass did not show, as soon as the pass
+        // ends. A pass that will be repeated closes nothing, and the next one may use OpenGL.
         #[cfg(windows)]
         if !ui.ctx().will_discard() {
-            let now: Vec<Id> = state
-                .live
-                .iter()
-                .map(|w| w.id)
-                .filter(|id| *id != ROOT)
-                .collect();
-            if surface::closes(&self.shown, &now) {
+            let open: Vec<Id> = state.live.iter().map(|w| w.id).collect();
+            if ui.input(|i| surface::closes(i.raw.viewports.keys(), &open)) {
                 surface::detach();
             }
-            self.shown = now;
         }
     }
     fn on_exit(&mut self, gl: Option<&glow::Context>) {

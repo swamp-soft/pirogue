@@ -7,7 +7,7 @@ members = ["alacritty_terminal"]
 [package]
 name = "pirogue"
 description = "The Pirogue desktop in a browser, with example data"
-version = "0.4.0" # Keep equal to ../Cargo.toml. build.py checks.
+version = "0.4.1" # Keep equal to ../Cargo.toml. build.py checks.
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"

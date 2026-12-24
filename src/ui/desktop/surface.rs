@@ -11,17 +11,23 @@ use windows::Win32::Graphics::{
     OpenGL::{HGLRC, wglGetCurrentContext, wglMakeCurrent},
 };
 
-/// Whether a window that was shown in the last root pass is gone in this one.
-pub(super) fn closes(before: &[ViewportId], now: &[ViewportId]) -> bool {
-    before.iter().any(|id| !now.contains(id))
+/// Whether eframe has a window that is no longer open here. The root window stays with eframe
+/// until the app ends.
+pub(super) fn closes<'a>(
+    mut held: impl Iterator<Item = &'a ViewportId>,
+    open: &[ViewportId],
+) -> bool {
+    held.any(|id| *id != ViewportId::ROOT && !open.contains(id))
 }
 
 /// Let go of the current context. Call this last in a root pass: until eframe draws a window
 /// again, nothing may use OpenGL.
 pub(super) fn detach() {
     // SAFETY: null handles only make this thread's context, if any, not current. The context and
-    // every surface stay owned by eframe, which checks what is current before it uses either.
-    // This fails only if nothing was current, which is the wanted state.
+    // every surface stay owned by eframe, which makes the context current again before it draws,
+    // resizes or creates a window. If the app ends before that, eframe deletes its OpenGL objects
+    // with nothing current, right before the process exits. A failure means that nothing was
+    // current, which is the wanted state.
     let _ = unsafe { wglMakeCurrent(HDC::default(), HGLRC::default()) };
 }
 
@@ -38,15 +44,21 @@ mod tests {
 
     #[test]
     fn only_a_window_that_went_away_counts_as_closed() {
+        let root = ViewportId::ROOT;
         let [a, b, c] = ["a", "b", "c"].map(ViewportId::from_hash_of);
-        assert!(!closes(&[], &[]));
-        assert!(!closes(&[], &[a]));
-        assert!(!closes(&[a, b], &[b, a]));
-        assert!(!closes(&[a], &[a, b]));
-        assert!(closes(&[a], &[]));
-        assert!(closes(&[a, b], &[b]));
+        let closes = |held: &[ViewportId], open: &[ViewportId]| super::closes(held.iter(), open);
+        assert!(!closes(&[root], &[root]));
+        assert!(!closes(&[root, a, b], &[b, root, a]));
+        // eframe does not have a new window yet.
+        assert!(!closes(&[root, a], &[root, a, b]));
+        assert!(closes(&[root, a], &[root]));
+        assert!(closes(&[root, a, b], &[root, b]));
         // One closes in the same pass that opens another.
-        assert!(closes(&[a, b], &[b, c]));
+        assert!(closes(&[root, a, b], &[root, b, c]));
+        // The promoted window keeps the root one, and its own goes.
+        assert!(closes(&[root, a], &[root]));
+        // eframe never closes the root window here.
+        assert!(!closes(&[root, a], &[a]));
     }
 
     /// No test thread has a context, so this must neither fail nor find one.
