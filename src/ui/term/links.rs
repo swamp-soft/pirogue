@@ -223,13 +223,15 @@ impl Tab {
             if ui.input(|i| opens(&i.modifiers)) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            // A user name in front of the host can look like another site.
+            let host = pirogue::terminal::address::host(&link.url).unwrap_or("this address");
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
             } else {
                 "Ctrl"
             };
             response.clone().on_hover_text_at_pointer(format!(
-                "{key}+click to open in your browser\n{}",
+                "{key}+click to open {host} in your browser\n{}",
                 link.url
             ));
             return;

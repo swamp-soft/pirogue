@@ -657,7 +657,11 @@ impl Session {
             let process = match started {
                 Ok(process) => process,
                 Err(e) => {
-                    console.close();
+                    // Closing waits for conhost, up to five seconds, and this can be the UI
+                    // thread. If no thread starts, dropping the owned handles ends conhost too.
+                    let _ = std::thread::Builder::new()
+                        .name("console close".into())
+                        .spawn(move || console.close());
                     return Err(os(e));
                 }
             };

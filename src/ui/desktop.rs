@@ -4,6 +4,8 @@
 mod drag;
 #[cfg(windows)]
 mod restart;
+#[cfg(windows)]
+mod surface;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -16,6 +18,14 @@ use eframe::{
     glow,
 };
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use surface::usable;
+
+/// Only Windows ever detaches the context, see `surface`.
+#[cfg(not(windows))]
+fn usable(gl: Option<&glow::Context>) -> Option<&glow::Context> {
+    gl
+}
 
 const MAX_WINDOWS: usize = 16;
 const ROOT: Id = Id::ROOT;
@@ -24,6 +34,9 @@ pub struct Desktop {
     state: Arc<Mutex<Windows>>,
     /// Save the front window's preferences on exit.
     persist: bool,
+    /// The windows besides the root one that the last root pass showed.
+    #[cfg(windows)]
+    shown: Vec<Id>,
 }
 
 struct Window {
@@ -112,6 +125,8 @@ impl Desktop {
                 arrival: None,
             })),
             persist,
+            #[cfg(windows)]
+            shown: Vec::new(),
         }
     }
 }
@@ -150,11 +165,11 @@ impl eframe::App for Desktop {
             state.poll_restart(ctx);
             state.settle(ctx);
         }
-        state.answer_close(ctx, frame.gl().map(AsRef::as_ref));
+        state.answer_close(ctx, usable(frame.gl().map(AsRef::as_ref)));
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut state = self.state.lock().unwrap();
-        state.draw(ui, frame.gl().map(AsRef::as_ref));
+        state.draw(ui, usable(frame.gl().map(AsRef::as_ref)));
         // The browser demo keeps its one window.
         #[cfg(not(target_arch = "wasm32"))]
         for child in state.live.iter().filter(|w| w.id != ROOT) {
@@ -164,9 +179,24 @@ impl eframe::App for Desktop {
                 if class == egui::ViewportClass::Deferred
                     && let Some(state) = weak.upgrade()
                 {
-                    state.lock().unwrap().draw(ui, gl.as_deref());
+                    state.lock().unwrap().draw(ui, usable(gl.as_deref()));
                 }
             });
+        }
+        // eframe closes the windows missing here as soon as this pass ends. A pass that will be
+        // repeated closes nothing, and the next one may still use OpenGL.
+        #[cfg(windows)]
+        if !ui.ctx().will_discard() {
+            let now: Vec<Id> = state
+                .live
+                .iter()
+                .map(|w| w.id)
+                .filter(|id| *id != ROOT)
+                .collect();
+            if surface::closes(&self.shown, &now) {
+                surface::detach();
+            }
+            self.shown = now;
         }
     }
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
@@ -188,7 +218,7 @@ impl eframe::App for Desktop {
             drop(saved);
         }
         for window in &mut state.live {
-            window.app.on_exit(gl);
+            window.app.on_exit(usable(gl));
         }
     }
 }

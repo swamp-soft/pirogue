@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Closing a window no longer ends the others.** On Windows with Intel graphics, closing one of several windows, for example after dragging its last tab to another one, could crash Pirogue and end every terminal.
+- The tooltip of a web link names the site it opens. An address such as `https://bank.example@other.example` could pass for another site.
+- Excel binary workbooks (`.xlsb`), Word wizards (`.wiz`) and Visual Studio extensions (`.vsix`) no longer open in their default app, because they can run code. **Show in Explorer** still works.
+- On Windows, a tab whose program cannot start no longer freezes the window for up to five seconds.
+- Not mentioned for 0.4.0: since that release, Windows terminals run on Pirogue's own ConPTY code instead of Alacritty's, which is what lets a restart keep them. Please report a tab that does not resize, close or exit as it did before.
+
 ## 0.4.0 · Restart and copy
 
 - **Restart without closing tabs.** On Windows, **Restart Pirogue** in the command palette starts a fresh Pirogue, hands it every live terminal and closes the old one. Programs keep running with their screen, scrollback, splits and lanes, and windows return to their places and pages. **Another build…** runs a different build the same way. If the new process cannot take over, nothing moves.
