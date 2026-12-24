@@ -48,6 +48,28 @@ tampering.
   reports. They can contain real paths, file contents, usage histories and
   machine activity. Terminal output can also present misleading text.
 
+## Web links and other apps
+
+- Ctrl+click (Cmd+click on a Mac) or the context menu opens a link from terminal
+  output in your default browser. Pirogue accepts only `http` and `https`
+  addresses with a host, and opens none by itself. The text of an OSC 8 link can
+  differ from its target. Read the site in the tooltip or menu first.
+- **Open** and **Open with…** in Files hand a file to another app, which runs with
+  your privileges. Pirogue refuses links, folders and types known to run code.
+  That list is a best effort. Older Office files (`.doc`, `.xls`), web pages and
+  project files still open and can carry active content, so the app's own
+  protections apply. Use **Show in Explorer** for a file you don't trust.
+
+## Restart on Windows
+
+- **Restart Pirogue** hands live terminals, their screens and scrollback to a
+  process that Pirogue started, over that process's own input and output. The
+  launch socket never carries them.
+- **Another build…** runs the `pirogue.exe` and `piro.exe` you name with every live
+  session. Pirogue does not check who made them. It copies both to
+  `%LOCALAPPDATA%\Pirogue\builds` and runs the copy. Choose only a folder
+  you trust, and one that other users cannot modify.
+
 ## Local previews
 
 Preview only files you are comfortable processing locally. File size, parser and

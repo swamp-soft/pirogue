@@ -657,7 +657,12 @@ impl Session {
             let process = match started {
                 Ok(process) => process,
                 Err(e) => {
-                    console.close();
+                    // Closing waits for conhost, up to five seconds, and this can be the UI
+                    // thread. If no thread starts either, an owned console ends as its handles
+                    // drop, and one that only Windows can close stays until Pirogue exits.
+                    let _ = std::thread::Builder::new()
+                        .name("console close".into())
+                        .spawn(move || console.close());
                     return Err(os(e));
                 }
             };
