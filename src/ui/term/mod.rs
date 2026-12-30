@@ -36,6 +36,11 @@ use pirogue::{
 use render::{Grid, Renderer};
 use std::path::{Path, PathBuf};
 
+enum Draft {
+    Text(String),
+    Path(PathBuf),
+}
+
 struct Tab {
     id: u64,
     profile: Profile,
@@ -54,7 +59,7 @@ struct Tab {
     error: Option<String>,
     review: Option<paste::Review>,
     composer: compose::Composer,
-    draft: Option<String>,
+    draft: Option<Draft>,
     ime: String,
     focus: bool,
     osc52: bool,
@@ -79,11 +84,10 @@ impl Tab {
         split: bool,
         themed: bool,
     ) {
-        let focused =
-            active && enabled && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
+        let window_focused = ui.input(|i| i.focused);
+        let focused = active && enabled && window_focused && !egui::Popup::is_any_open(ui.ctx());
         let had_focus = self.focus;
         self.focus(focused);
-        self.poll_paste(ui.ctx(), focused);
         self.program_clipboard(ui.ctx());
         self.clipboard.show(ui, p);
         self.read_prompt(ui, p);
@@ -111,6 +115,7 @@ impl Tab {
             rect = rect.shrink(6.);
         }
         if rect.width() < 45. || rect.height() < 32. {
+            self.cancel_pending_paste("Paste canceled because the terminal pane is too small.");
             return;
         }
         let (size, cell) = render::dimensions(ui.painter(), rect, points);
@@ -121,9 +126,12 @@ impl Tab {
         self.term.refresh();
         if self.draft.is_some()
             && self.term.display.text().contains(" >")
-            && let Some(s) = self.draft.take()
+            && let Some(draft) = self.draft.take()
         {
-            self.paste(&s);
+            match draft {
+                Draft::Text(s) => self.paste(&s),
+                Draft::Path(path) => self.drop_paths(ui.ctx(), vec![path]),
+            }
         }
         let response = ui.interact(rect, ui.scope_id().with(self.id), Sense::click_and_drag());
         // Tab belongs to the program. Without this, egui moves its own focus to a button, and that
@@ -154,6 +162,15 @@ impl Tab {
                 focused,
                 enabled,
             },
+        );
+        let paste_enabled = enabled && !self.composer.open;
+        let paste_focused =
+            active && paste_enabled && window_focused && !egui::Popup::is_any_open(ui.ctx());
+        self.poll_paste(
+            ui.ctx(),
+            active && paste_enabled,
+            paste_focused,
+            window_focused,
         );
         self.term.refresh();
         let painter = ui.painter().with_clip_rect(rect);
@@ -397,7 +414,7 @@ impl Tabs {
         // Each window counts its own frames, so this one's says nothing about the new window's.
         self.approved_frame = None;
         for t in &mut self.tabs {
-            t.clipboard.cancel();
+            t.cancel_pending_paste("Paste canceled when moving the tab.");
             t.ime.clear();
         }
     }
@@ -468,7 +485,7 @@ impl Tabs {
     }
     pub fn hidden(&mut self) {
         for t in &mut self.tabs {
-            t.clipboard.cancel();
+            t.cancel_pending_paste("Paste canceled when the window was hidden.");
             if t.focus {
                 t.focus(false)
             }
@@ -487,21 +504,19 @@ impl Tabs {
         self.pair = None;
         self.open(p, dir, self.profile, None);
     }
-    pub fn insert(&mut self, p: Paint, dir: &Path, path: PathBuf) {
+    pub fn insert(&mut self, ctx: &egui::Context, p: Paint, dir: &Path, path: PathBuf) {
         if self.tabs.is_empty() {
-            match input::path_word(Profile::Piro, &path) {
-                Ok(word) => self.stage(p, dir, format!("{word} ")),
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.pair = None;
+            self.open(p, dir, Profile::Piro, Some(Draft::Path(path)));
         } else {
-            self.drop_paths(&[path]);
+            self.drop_paths(ctx, vec![path]);
         }
     }
     pub fn stage(&mut self, p: Paint, dir: &Path, cmd: String) {
         self.pair = None;
-        self.open(p, dir, Profile::Piro, Some(cmd));
+        self.open(p, dir, Profile::Piro, Some(Draft::Text(cmd)));
     }
-    fn open(&mut self, p: Paint, dir: &Path, profile: Profile, draft: Option<String>) {
+    fn open(&mut self, p: Paint, dir: &Path, profile: Profile, draft: Option<Draft>) {
         self.initialized = true;
         if self.tabs.len() >= 16 {
             self.error = Some("Close a session before opening more than 16 tabs.".into());
@@ -655,7 +670,7 @@ impl Tabs {
         result: std::io::Result<Terminal>,
         dir: &Path,
         profile: Profile,
-        draft: Option<String>,
+        draft: Option<Draft>,
         name: String,
         monitor: Option<Monitor>,
     ) {
@@ -700,7 +715,7 @@ impl Tabs {
         }
         if self.active != id {
             if let Some(tab) = self.current() {
-                tab.clipboard.cancel();
+                tab.cancel_pending_paste("Paste canceled when switching tabs.");
                 tab.focus(false);
             }
             self.reveal = true;
@@ -907,7 +922,12 @@ impl Tabs {
                         }
                     }
                 });
-            if w::tool(ui, p, Icon::Paste, "Paste text or image    Ctrl+V").clicked()
+            let paste_hint = if cfg!(windows) {
+                "Paste text, files or image    Ctrl+V"
+            } else {
+                "Paste text or image    Ctrl+V"
+            };
+            if w::tool(ui, p, Icon::Paste, paste_hint).clicked()
                 && let Some(t) = self.current()
             {
                 t.request(ui.ctx(), pirogue::terminal::clipboard::Mode::Paste);
@@ -947,45 +967,38 @@ impl Tabs {
         }
     }
 
-    pub fn drop_paths(&mut self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
+    pub fn drop_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        if let Some(tab) = self.current() {
+            tab.drop_paths(ctx, paths);
         }
-        let Some(tab) = self.current() else { return };
-        if tab.monitor.is_some() {
-            tab.error =
-                Some("Drop files into a shell tab. Hogwatch uses keystrokes as commands.".into());
-            return;
-        }
-        let mut words = String::new();
-        for path in paths {
-            match input::path_word(tab.profile, path) {
-                Ok(word) => {
-                    if words.len() + word.len() + 1 > input::TEXT_LIMIT {
-                        tab.error = Some(format!(
-                            "Dropped paths exceed {} MiB",
-                            input::TEXT_LIMIT >> 20
-                        ));
-                        return;
-                    }
-                    words.push_str(&word);
-                    words.push(' ');
-                }
-                Err(e) => {
-                    tab.error = Some(e.to_string());
-                    return;
-                }
-            }
-        }
-        tab.paste(&words);
     }
     fn confirm(&mut self, ctx: &egui::Context, p: Paint) {
         if self.closing.is_some() {
             return;
         }
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.review.is_some()) else {
-            return;
-        };
+        let active = self.active;
+        let window_focused = ctx.input(|i| i.focused);
+        for tab in &mut self.tabs {
+            if tab.review.is_none() {
+                continue;
+            }
+            if tab.term.exited() {
+                tab.cancel_pending_paste("The terminal exited before the paste was sent.");
+            } else if tab.monitor.is_some() {
+                tab.cancel_pending_paste(
+                    "Use a shell tab for paste. Hogwatch treats keys as commands.",
+                );
+            } else if tab.id != active {
+                tab.cancel_pending_paste("Paste canceled when switching tabs.");
+            } else if let Some(review) = &mut tab.review {
+                if window_focused {
+                    review.seen_focus = true;
+                } else if review.seen_focus {
+                    tab.cancel_pending_paste("Paste canceled when the window lost focus.");
+                }
+            }
+        }
+        let Some(tab) = self.current() else { return };
         let Some(review) = &tab.review else { return };
         let mut yes = false;
         let mut no = false;
@@ -1001,8 +1014,8 @@ impl Tabs {
                 yes = w::action(ui, p, Icon::Paste, "Paste into terminal", Tone::Primary).clicked();
             });
         });
-        if yes && let Some(review) = tab.review.take() {
-            tab.send_paste(review.paste);
+        if yes {
+            tab.confirm_review(ctx, true, window_focused);
         }
         if no || res.should_close() {
             tab.review = None;
@@ -1054,6 +1067,14 @@ impl Tabs {
         } else {
             vec![(self.active, rect)]
         };
+        const SPLIT_DROP_ERROR: &str = if cfg!(windows) {
+            "Close the split to drop files, or copy and paste them into the active pane."
+        } else {
+            "Close the split to drop files into the active pane."
+        };
+        if self.pair.is_none() && self.error.as_deref() == Some(SPLIT_DROP_ERROR) {
+            self.error = None;
+        }
         let enabled = !blocked && !self.modal();
         if enabled
             && let Some(pos) = ui.input(|i| {
@@ -1064,17 +1085,47 @@ impl Tabs {
             })
             && let Some((id, _)) = panes.iter().find(|(_, r)| r.contains(pos))
         {
+            if self.error.as_deref() == Some(SPLIT_DROP_ERROR) {
+                self.error = None;
+            }
             self.choose(*id);
         }
-        if enabled && !ui.input(|i| i.raw.dropped_files.is_empty()) {
-            let paths = ui.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .map(|f| f.path().to_owned())
-                    .collect::<Vec<_>>()
-            });
-            self.drop_paths(&paths);
+        if enabled
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.input(|i| i.raw.dropped_files.is_empty())
+        {
+            // External `DroppedFile` events do not carry release coordinates, so
+            // routing between two visible panes would risk pasting into the wrong
+            // terminal when the pointer moves between release and frame delivery.
+            if panes.len() > 1 {
+                self.error = Some(SPLIT_DROP_ERROR.into());
+                ui.ctx().request_repaint();
+            } else {
+                if self.error.as_deref() == Some(SPLIT_DROP_ERROR) {
+                    self.error = None;
+                }
+                self.choose(panes[0].0);
+                let dropped = ui.input(|i| {
+                    let files = &i.raw.dropped_files;
+                    if files.len() > input::MAX_PATHS {
+                        Err(())
+                    } else {
+                        Ok(files
+                            .iter()
+                            .map(|f| f.path().to_owned())
+                            .collect::<Vec<_>>())
+                    }
+                });
+                match dropped {
+                    Ok(paths) => self.drop_paths(ui.ctx(), paths),
+                    Err(()) => {
+                        if let Some(tab) = self.current() {
+                            tab.error =
+                                Some(format!("Too many paths (limit {})", input::MAX_PATHS));
+                        }
+                    }
+                }
+            }
         }
         for (id, rect) in panes {
             if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {

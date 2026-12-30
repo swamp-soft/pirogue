@@ -10,7 +10,7 @@ mod recipient;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub use colors::{Palette, Retint};
-pub use recipient::{session_programs, working_dirs};
+pub use recipient::{Recipient, session_programs, working_dirs};
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pty;
@@ -394,6 +394,7 @@ pub struct Terminal {
     state: Arc<FairMutex<Term<Listener>>>,
     proxy: Listener,
     tx: EventLoopSender,
+    paste_gen: Arc<Mutex<u64>>,
     child_pid: Option<u32>,
     session: String,
     size: Size,
@@ -411,6 +412,112 @@ pub struct Terminal {
     /// can no longer resume the session.
     #[cfg(windows)]
     parked: Option<EventLoop<pty::Pty, Listener>>,
+}
+
+/// Outcome of canceling a [`PasteGuard`] under the terminal's input-generation lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// The paired [`PasteTicket`] was invalidated before writing to the PTY.
+    Canceled,
+    /// The paired [`PasteTicket`] had already enqueued its bytes to the PTY.
+    AlreadySent,
+}
+
+/// One-shot authorization to enqueue verified paste bytes to this terminal's
+/// PTY from a background worker. Aborts automatically if the UI cancels, types
+/// other input, or drops the paired [`PasteGuard`].
+pub struct PasteTicket {
+    tx: EventLoopSender,
+    proxy: Listener,
+    paste_gen: Arc<Mutex<u64>>,
+    sent: Arc<AtomicBool>,
+    generation: u64,
+    child_pid: Option<u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn channel_accepted(res: Result<(), alacritty_terminal::event_loop::EventLoopSendError>) -> bool {
+    match res {
+        Ok(()) | Err(alacritty_terminal::event_loop::EventLoopSendError::Io(_)) => true,
+        Err(alacritty_terminal::event_loop::EventLoopSendError::Send(_)) => false,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn channel_accepted(res: Result<(), ()>) -> bool {
+    res.is_ok()
+}
+
+impl PasteTicket {
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child_pid
+    }
+
+    /// Enqueue `data` directly to the PTY if this ticket is still current,
+    /// uncancelled, and the event-loop channel accepts the message. Consumes
+    /// the ticket to enforce one-shot delivery.
+    pub fn send_if_current(self, ctl: &crate::job::Control, data: Vec<u8>) -> io::Result<()> {
+        let guard = self.paste_gen.lock().unwrap_or_else(|e| e.into_inner());
+        ctl.check()?;
+        if *guard != self.generation {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        if self.proxy.0.exited.load(Ordering::Acquire) {
+            return Err(invalid("The terminal exited before the paste was sent."));
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        if data.len() > input::INPUT_LIMIT {
+            return Err(invalid("Paste exceeds input limit."));
+        }
+        if !channel_accepted(self.tx.send(Msg::Input(data.into()))) {
+            return Err(invalid("The terminal exited before the paste was sent."));
+        }
+        self.sent.store(true, Ordering::Release);
+        self.proxy.wake();
+        Ok(())
+    }
+}
+
+/// Dropping or canceling an armed guard invalidates its paired [`PasteTicket`]
+/// under the terminal's input-generation lock unless enqueue already won.
+pub struct PasteGuard {
+    paste_gen: Arc<Mutex<u64>>,
+    sent: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl PasteGuard {
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    /// Cancel the paired ticket under the same lock used by `send_if_current`,
+    /// reporting whether cancellation or PTY enqueue won the race.
+    pub fn cancel(&mut self) -> CancelOutcome {
+        if !self.armed {
+            return if self.sent.load(Ordering::Acquire) {
+                CancelOutcome::AlreadySent
+            } else {
+                CancelOutcome::Canceled
+            };
+        }
+        self.armed = false;
+        let mut epoch = self.paste_gen.lock().unwrap_or_else(|e| e.into_inner());
+        if self.sent.load(Ordering::Acquire) {
+            CancelOutcome::AlreadySent
+        } else {
+            *epoch = epoch.wrapping_add(1);
+            CancelOutcome::Canceled
+        }
+    }
+}
+
+impl Drop for PasteGuard {
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
 }
 
 impl Terminal {
@@ -553,6 +660,7 @@ impl Terminal {
             state,
             proxy,
             tx,
+            paste_gen: Arc::new(Mutex::new(0)),
             child_pid,
             session,
             size,
@@ -634,6 +742,16 @@ impl Terminal {
             let _ = self.tx.send(Msg::Input(data.into()));
         }
     }
+    /// Enqueue user-originated input (mouse reports, wheel-generated arrows,
+    /// typed keys) while advancing the paste generation under the same lock so
+    /// any in-flight verified paste aborts before writing.
+    pub fn user_input(&self, data: Vec<u8>) {
+        if !data.is_empty() && data.len() <= input::INPUT_LIMIT && !self.exited() {
+            let mut epoch = self.paste_gen.lock().unwrap_or_else(|e| e.into_inner());
+            *epoch = epoch.wrapping_add(1);
+            let _ = self.tx.send(Msg::Input(data.into()));
+        }
+    }
     pub fn type_bytes(&self, data: Vec<u8>) {
         self.gesture().kept = None;
         {
@@ -643,7 +761,41 @@ impl Terminal {
             }
             term.selection = None;
         }
-        self.input(data);
+        self.user_input(data);
+        self.proxy.wake();
+    }
+    /// Create a matched `(PasteTicket, PasteGuard)` pair bound to the current
+    /// input generation so a background worker can verify the recipient and
+    /// enqueue directly to the PTY without blocking the UI thread.
+    pub fn paste_ticket(&self) -> (PasteTicket, PasteGuard) {
+        let generation = *self.paste_gen.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = Arc::new(AtomicBool::new(false));
+        (
+            PasteTicket {
+                tx: self.tx.clone(),
+                proxy: self.proxy.clone(),
+                paste_gen: self.paste_gen.clone(),
+                sent: sent.clone(),
+                generation,
+                child_pid: self.child_pid,
+            },
+            PasteGuard {
+                paste_gen: self.paste_gen.clone(),
+                sent,
+                armed: true,
+            },
+        )
+    }
+    /// Reset selection and scroll offset after a verified background paste completes.
+    pub fn finish_paste_display(&self) {
+        self.gesture().kept = None;
+        {
+            let mut term = self.state.lock();
+            if term.grid().display_offset() != 0 {
+                term.scroll_display(Scroll::Bottom);
+            }
+            term.selection = None;
+        }
         self.proxy.wake();
     }
     pub fn scroll(&self, by: Scroll) {
@@ -968,6 +1120,7 @@ impl Terminal {
             state,
             proxy,
             tx,
+            paste_gen: Arc::new(Mutex::new(0)),
             child_pid: Some(console.pid()),
             session: parcel.session,
             size,
@@ -1062,6 +1215,69 @@ mod tests {
     fn osc52_disabled_ignores_clipboard_requests() {
         let seen = events(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07", false);
         assert!(seen.is_empty(), "{seen:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn paste_ticket_distinguishes_poller_notify_failure_from_disconnected_channel() {
+        use alacritty_terminal::event_loop::EventLoopSendError;
+        assert!(channel_accepted(Ok(())));
+        assert!(channel_accepted(Err(EventLoopSendError::Io(
+            io::Error::other("poller notify failed after channel accepted"),
+        ))));
+        assert!(!channel_accepted(Err(EventLoopSendError::Send(
+            std::sync::mpsc::SendError(Msg::Shutdown),
+        ))));
+
+        // Exercise a real disconnected EventLoopSender while `exited` is still
+        // cleared, verifying send_if_current fails and does not mark AlreadySent.
+        let dir = tempfile::tempdir().unwrap();
+        let (wake, _rx) = crossbeam_channel::bounded(1);
+        let palette = Palette([Rgb::default(); alacritty_terminal::term::color::COUNT]);
+        #[cfg(windows)]
+        let (exe, args) = (
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("cmd.exe"),
+            vec!["/d".into(), "/c".into(), "exit".into(), "0".into()],
+        );
+        #[cfg(unix)]
+        let (exe, args) = (PathBuf::from("/bin/sh"), vec!["-c".into(), "exit 0".into()]);
+        let term = Terminal::spawn(
+            &exe,
+            args,
+            dir.path(),
+            Size::new(80, 24, 8, 16),
+            palette,
+            wake,
+            None,
+            true,
+        )
+        .unwrap();
+        let (ticket, mut guard) = term.paste_ticket();
+        let start = Instant::now();
+        while !term.exited() {
+            assert!(start.elapsed() < crate::PATIENCE, "child never exited");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Wait until the event loop thread drops its receiver.
+        let start = Instant::now();
+        while !matches!(
+            ticket.tx.send(Msg::Shutdown),
+            Err(EventLoopSendError::Send(_))
+        ) {
+            assert!(
+                start.elapsed() < crate::PATIENCE,
+                "event loop receiver never disconnected"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Simulate a disconnect observed after the `exited` check passed.
+        ticket.proxy.0.exited.store(false, Ordering::Release);
+        let ctl = crate::job::Control::default();
+        let err = ticket.send_if_current(&ctl, b"late".to_vec()).unwrap_err();
+        assert!(err.to_string().contains("exited"), "{err}");
+        assert_eq!(guard.cancel(), CancelOutcome::Canceled);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use alacritty_terminal::{grid::Scroll, index::Side, selection::SelectionType, te
 use eframe::egui::{
     self, Event, ImeEvent, Key, Modifiers, PointerButton as Button, Pos2, Rect, Response, Ui, Vec2,
 };
-use pirogue::terminal::{clipboard::Mode, input};
+use pirogue::terminal::{Recipient, clipboard::Mode, input};
 use std::time::Duration;
 
 /// Whether a key asks for a paste. Ctrl+Shift+Insert copies.
@@ -42,7 +42,7 @@ pub(super) struct Surface<'a> {
 
 impl Tab {
     pub(super) fn paste(&mut self, text: &str) {
-        self.clipboard.typing();
+        self.cancel_paste_on_input();
         // A single line can still contain a sequence of shortcut keys.
         if self.monitor.is_some() {
             self.error =
@@ -51,10 +51,31 @@ impl Tab {
         }
         match input::prepare_paste(text) {
             Ok(paste) if paste.needs_review() => {
-                self.review = Some(super::paste::Review::new(paste))
+                self.review = Some(super::paste::Review::new(paste, None, true));
             }
             Ok(paste) => self.send_paste(paste),
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+    pub(super) fn deliver_checked_paste(
+        &mut self,
+        ctx: &egui::Context,
+        paste: input::Checked,
+        expected: Recipient,
+        require_focus: bool,
+        seen_focus: bool,
+    ) {
+        self.cancel_paste_on_input();
+        // A single line can still contain a sequence of shortcut keys.
+        if self.monitor.is_some() {
+            self.error =
+                Some("Use a shell tab for paste. Hogwatch treats keys as commands.".into());
+            return;
+        }
+        if paste.needs_review() {
+            self.review = Some(super::paste::Review::new(paste, Some(expected), seen_focus));
+        } else {
+            self.start_verified_send(ctx, paste, expected, require_focus);
         }
     }
     pub(super) fn send_paste(&mut self, paste: input::Checked) {
@@ -114,21 +135,30 @@ impl Tab {
                 if paste && cfg!(target_arch = "wasm32") {
                     return;
                 }
+                let fallback =
+                    (*pressed && paste && !matches!(events.get(at + 1), Some(Event::Paste(_))))
+                        .then(|| crate::ui::shortcuts::take_paste_request(ctx, *key, *m))
+                        .flatten();
                 if FROM_WINIT && self.clipboard.key.key(*key, *m, *pressed) {
                     self.request(ctx, Mode::MissingImage);
                 } else if *pressed && !(paste && *repeat) {
                     // A held paste key repeats, and its first press may still be reading.
-                    self.clipboard.typing();
+                    self.cancel_paste_on_input();
                     if !paste {
                         self.press(ctx, *key, *m, *repeat);
                     } else if !matches!(events.get(at + 1), Some(Event::Paste(_))) {
-                        // No text came with the key. Look for an image or say what is wrong.
-                        self.request(ctx, Mode::Paste);
+                        // No text came with the key. Look for files or an image, keeping
+                        // the clipboard sequence captured by the initial text probe if any.
+                        if let Some(request) = fallback {
+                            self.request_with(ctx, request);
+                        } else {
+                            self.request(ctx, Mode::Paste);
+                        }
                     }
                 }
             }
             Event::Text(s) => {
-                self.clipboard.typing();
+                self.cancel_paste_on_input();
                 let m = held(&events[..at]);
                 let mut text = Vec::with_capacity(s.len() + 1);
                 if m.alt && !m.ctrl {
@@ -138,7 +168,7 @@ impl Tab {
                 self.type_keys(text);
             }
             Event::Ime(ImeEvent::Commit(s)) => {
-                self.clipboard.typing();
+                self.cancel_paste_on_input();
                 self.ime.clear();
                 self.type_keys(s.as_bytes().to_vec());
             }
@@ -155,7 +185,7 @@ impl Tab {
                     })
                 );
                 if !pressed {
-                    self.clipboard.typing();
+                    self.cancel_paste_on_input();
                     self.copy(ctx, true);
                 }
             }
@@ -168,7 +198,7 @@ impl Tab {
             Event::PasteImage(_) if FROM_WINIT => {
                 let first = self.clipboard.key.arrived();
                 if first {
-                    self.clipboard.typing();
+                    self.cancel_paste_on_input();
                     self.request(ctx, Mode::MissingImage);
                 }
             }
@@ -299,8 +329,9 @@ impl Tab {
                     if *pressed {
                         if let Some(data) = input::mouse(mode, button, false, x, y, *modifiers) {
                             // Before sending it: a program can answer at once.
+                            self.cancel_paste_on_input();
                             self.clipboard.program_input();
-                            self.term.input(data);
+                            self.term.user_input(data);
                             self.pointer.reports[button as usize] = true;
                         } else if button == 0 {
                             self.pointer.selecting = true;
@@ -322,8 +353,9 @@ impl Tab {
                         let mut mods = *modifiers;
                         mods.shift = false;
                         if let Some(data) = input::mouse(mode, button, true, x, y, mods) {
+                            self.cancel_paste_on_input();
                             self.clipboard.program_input();
-                            self.term.input(data);
+                            self.term.user_input(data);
                         }
                     } else if button == 0 && std::mem::take(&mut self.pointer.selecting) {
                         let ty = if s.response.triple_clicked() {
@@ -347,7 +379,8 @@ impl Tab {
                         self.pointer.previous = Some((x, y));
                         let which = self.pointer.reports.iter().position(|b| *b).unwrap_or(3);
                         if let Some(data) = input::mouse(mode, 32 + which as u8, false, x, y, m) {
-                            self.term.input(data);
+                            self.cancel_paste_on_input();
+                            self.term.user_input(data);
                         }
                     }
                 }
@@ -380,7 +413,9 @@ impl Tab {
                         y,
                         *modifiers,
                     ) {
-                        self.term.input(data.repeat(step.unsigned_abs() as usize));
+                        self.cancel_paste_on_input();
+                        self.term
+                            .user_input(data.repeat(step.unsigned_abs() as usize));
                     } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
                         && !modifiers.shift
                     {
@@ -390,7 +425,9 @@ impl Tab {
                             Key::ArrowDown
                         };
                         if let Some(data) = input::key(key, egui::Modifiers::NONE, mode) {
-                            self.term.input(data.repeat(step.unsigned_abs() as usize));
+                            self.cancel_paste_on_input();
+                            self.term
+                                .user_input(data.repeat(step.unsigned_abs() as usize));
                         }
                     } else {
                         self.term.scroll(Scroll::Delta(step));

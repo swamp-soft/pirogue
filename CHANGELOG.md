@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Windows, copying one or more files or folders in File Explorer and pasting into a terminal inserts their quoted paths on one line, quoted for a recognized foreground shell (or, for agents and leaf programs, the tab's shell profile). Dragging files uses the same recipient check and shell quoting.
+
 ## 0.4.1 · Closing windows
 
 - **Closing a window no longer ends the others.** On Windows with Intel graphics, closing one of several windows, for example after dragging its last tab to another one, could crash Pirogue and end every terminal.

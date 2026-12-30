@@ -75,6 +75,16 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
+    /// A job whose result is already buffered and ready to poll.
+    pub fn done(result: io::Result<T>) -> Self {
+        let (tx, reply) = mpsc::sync_channel(1);
+        let _ = tx.send(result);
+        Self {
+            control: Control::default(),
+            reply,
+        }
+    }
+
     /// Take a completed job exactly once, leaving an in-flight job in place.
     pub fn poll(slot: &mut Option<Self>) -> Option<io::Result<T>> {
         let result = slot.as_mut()?.try_result()?;

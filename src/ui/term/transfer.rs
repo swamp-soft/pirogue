@@ -107,7 +107,7 @@ impl Tabs {
         tab.focus(false);
         // Preserve staged images and history. Unfinished paste gestures and
         // selection drags are tied to the old window and must never replay.
-        tab.clipboard.cancel();
+        tab.cancel_pending_paste("Paste canceled when moving the tab.");
         tab.pointer = Pointer::default();
         tab.ime.clear();
         tab.renderer = Renderer::default();

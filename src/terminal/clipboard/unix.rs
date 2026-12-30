@@ -2,7 +2,7 @@ use super::{Content, Mode, Request, check_size, no_image, no_text};
 use crate::files::invalid;
 use std::io;
 
-pub(super) fn read(req: Request, _shortcut: bool) -> io::Result<Content> {
+pub(super) fn read(req: &mut Request, _shortcut: bool) -> io::Result<Content> {
     let mut clipboard = arboard::Clipboard::new().map_err(|_| {
         io::Error::other("No desktop clipboard. Use a graphical session with clipboard access.")
     })?;

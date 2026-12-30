@@ -25,22 +25,51 @@ const LIMIT: Duration = if cfg!(test) {
     Duration::from_secs(2)
 };
 
+type LateRead = Job<(clipboard::Request, io::Result<String>)>;
+
 pub struct Shortcuts {
     from: Reported,
+    request: fn(clipboard::Mode) -> clipboard::Request,
     limit: Duration,
     /// A read that took longer. Another one would only wait behind it. (egui shares its plugins
     /// between threads, which a job alone can't be.)
-    late: Option<Mutex<Job<String>>>,
+    late: Option<Mutex<LateRead>>,
 }
 
-type Read = fn(&Control) -> io::Result<String>;
+type Read = fn(&mut clipboard::Request, &Control) -> io::Result<String>;
 
 /// Tests never read the clipboard of whoever runs them.
 const READ: Read = if cfg!(test) {
-    |_| Err(io::ErrorKind::Unsupported.into())
+    |_, _| Err(io::ErrorKind::Unsupported.into())
 } else {
-    clipboard::read_text
+    clipboard::read_text_request
 };
+
+#[derive(Clone, Default)]
+struct PendingFallbacks(Vec<(Key, Modifiers, clipboard::Request)>);
+
+fn fallback_id(viewport: eframe::egui::ViewportId) -> eframe::egui::Id {
+    eframe::egui::Id::unique(("paste-shortcut-fallback", viewport))
+}
+
+/// Take the clipboard `Request` captured by `Shortcuts` during this frame's
+/// initial text probe for `(key, modifiers)`, preserving clipboard sequence
+/// continuity when a Windows keyboard paste falls back to files or images.
+pub(super) fn take_paste_request(
+    ctx: &Context,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<clipboard::Request> {
+    let id = fallback_id(ctx.viewport_id());
+    ctx.data_mut(|d| {
+        let pending = d.get_temp_mut_or_default::<PendingFallbacks>(id);
+        let idx = pending
+            .0
+            .iter()
+            .position(|(k, m, _)| *k == key && *m == modifiers)?;
+        Some(pending.0.remove(idx).2)
+    })
+}
 
 /// What the window system reports for a shortcut.
 pub(super) enum Reported {
@@ -65,15 +94,30 @@ impl Shortcuts {
     pub(super) fn new(from: Reported) -> Self {
         Self {
             from,
+            request: clipboard::Request::new,
             limit: LIMIT,
             late: None,
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn with_request(
+        mut self,
+        request: fn(clipboard::Mode) -> clipboard::Request,
+    ) -> Self {
+        self.request = request;
+        self
+    }
+
     /// Complete the frame's `events`, which began with the `start` modifiers held. They open the
     /// list, so `held` can answer for an event that comes before any key.
-    fn complete(&mut self, events: Vec<Event>, start: Modifiers) -> Vec<Event> {
+    fn complete(
+        &mut self,
+        events: Vec<Event>,
+        start: Modifiers,
+    ) -> (Vec<Event>, Vec<(Key, Modifiers, clipboard::Request)>) {
         let mut all = Vec::with_capacity(events.len() + 2);
+        let mut fallbacks = Vec::new();
         all.push(Event::ModifiersChanged(start));
         for event in events {
             let mut follows = None;
@@ -90,8 +134,24 @@ impl Shortcuts {
                     let read = *read;
                     follows = match caused(*key, *modifiers) {
                         // Without text there is no event. The key still arrives for a terminal,
-                        // which looks for an image or says what is wrong, off this thread.
-                        Some(Event::Paste(_)) => self.text(read).map(Event::Paste),
+                        // which looks for files or an image off this thread using the same
+                        // clipboard sequence captured for this gesture. Record every press
+                        // because egui computes `repeat` after this hook; `Tab::keys` pops
+                        // and discards skipped repeats so a fresh press keeps its own request.
+                        Some(Event::Paste(_)) => {
+                            let request = (self.request)(clipboard::Mode::Text);
+                            match self.text(read, request) {
+                                Ok(text) => Some(Event::Paste(text)),
+                                Err(req) => {
+                                    fallbacks.push((
+                                        *key,
+                                        *modifiers,
+                                        req.with_mode(clipboard::Mode::Paste),
+                                    ));
+                                    None
+                                }
+                            }
+                        }
                         event => event,
                     };
                 }
@@ -102,23 +162,42 @@ impl Shortcuts {
             all.push(event);
             all.extend(follows);
         }
-        all
+        (all, fallbacks)
     }
 
     /// The text of a paste, unless there is none or it isn't there in time.
-    fn text(&mut self, read: Read) -> Option<String> {
+    /// Returns either the normalized text or the `Request` carrying the
+    /// clipboard sequence captured for this gesture.
+    fn text(
+        &mut self,
+        read: Read,
+        mut request: clipboard::Request,
+    ) -> Result<String, clipboard::Request> {
         if let Some(late) = &mut self.late {
             // What it read was for an earlier press.
-            let _ = late.get_mut().unwrap().try_result()?;
+            if late.get_mut().unwrap().try_result().is_none() {
+                return Err(request);
+            }
             self.late = None;
         }
-        let mut job = Job::start("clipboard", read);
+        let mut job = Job::start("clipboard", move |ctl| {
+            let text = read(&mut request, ctl);
+            Ok((request, text))
+        });
         let Some(result) = job.wait(self.limit) else {
             self.late = Some(Mutex::new(job));
-            return None;
+            return Err(request);
         };
-        let text = result.ok()?.replace("\r\n", "\n");
-        (!text.is_empty()).then_some(text)
+        let Ok((updated, text)) = result else {
+            return Err(request);
+        };
+        match text {
+            Ok(s) => {
+                let s = s.replace("\r\n", "\n");
+                if !s.is_empty() { Ok(s) } else { Err(updated) }
+            }
+            Err(_) => Err(updated),
+        }
     }
 }
 
@@ -128,12 +207,22 @@ impl Plugin for Shortcuts {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        let id = fallback_id(input.viewport_id);
         if input.events.is_empty() {
+            ctx.data_mut(|d| d.remove::<PendingFallbacks>(id));
             return;
         }
         // The frame's input is not read yet, so this is the state the last frame ended with.
         let start = ctx.input_for(input.viewport_id, |i| i.modifiers);
-        input.events = self.complete(std::mem::take(&mut input.events), start);
+        let (events, fallbacks) = self.complete(std::mem::take(&mut input.events), start);
+        input.events = events;
+        ctx.data_mut(|d| {
+            if fallbacks.is_empty() {
+                d.remove::<PendingFallbacks>(id);
+            } else {
+                d.insert_temp(id, PendingFallbacks(fallbacks));
+            }
+        });
     }
 }
 
@@ -213,21 +302,21 @@ mod tests {
         }
     }
 
-    fn some(_: &Control) -> io::Result<String> {
+    fn some(_: &mut clipboard::Request, _: &Control) -> io::Result<String> {
         Ok("one\r\ntwo".into())
     }
 
-    fn none(_: &Control) -> io::Result<String> {
+    fn none(_: &mut clipboard::Request, _: &Control) -> io::Result<String> {
         Err(io::Error::other("an image"))
     }
 
-    fn empty(_: &Control) -> io::Result<String> {
+    fn empty(_: &mut clipboard::Request, _: &Control) -> io::Result<String> {
         Ok(String::new())
     }
 
     /// The events after the opening one, which must be `start`.
     fn complete(from: Reported, events: Vec<Event>, start: Modifiers) -> Vec<Event> {
-        let mut all = Shortcuts::new(from).complete(events, start);
+        let (mut all, _) = Shortcuts::new(from).complete(events, start);
         assert_eq!(all.remove(0), Event::ModifiersChanged(start));
         all
     }
@@ -281,7 +370,7 @@ mod tests {
         static HUNG: Mutex<()> = Mutex::new(());
         static READS: AtomicUsize = AtomicUsize::new(0);
         let hung = HUNG.lock().unwrap();
-        let mut shortcuts = Shortcuts::new(Reported::Keys(|_| {
+        let mut shortcuts = Shortcuts::new(Reported::Keys(|_, _| {
             READS.fetch_add(1, Relaxed);
             drop(HUNG.lock());
             Ok("text".into())
@@ -290,6 +379,7 @@ mod tests {
             shortcuts.limit = limit;
             shortcuts
                 .complete(vec![key(Key::V, CTRL, true)], CTRL)
+                .0
                 .pop()
         };
         // Only the key arrives, and the later ones don't wait at all.
@@ -385,5 +475,36 @@ mod tests {
                 Event::Copy
             ]
         );
+    }
+
+    #[test]
+    fn unconsumed_paste_fallback_clears_on_next_frame() {
+        let ctx = Context::default();
+        ctx.add_plugin(Shortcuts::new(Reported::Keys(none)));
+        let run = |events: Vec<Event>| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut taken = None;
+            super::super::style::headless(&ctx, input, |ui| {
+                taken = take_paste_request(ui.ctx(), Key::V, CTRL);
+            });
+            taken
+        };
+        assert_eq!(
+            run(vec![key(Key::V, CTRL, true)]).map(clipboard::Request::mode),
+            Some(clipboard::Mode::Paste)
+        );
+        // Leave a fallback unconsumed on one frame, then verify an empty frame clears it.
+        super::super::style::headless(
+            &ctx,
+            RawInput {
+                events: vec![key(Key::V, CTRL, true)],
+                ..Default::default()
+            },
+            |_| {},
+        );
+        assert!(run(vec![]).is_none());
     }
 }

@@ -82,9 +82,19 @@ impl<'a> Harness<'a> {
     }
 
     fn frame(&mut self, events: Vec<Event>, dropped: Vec<Dropped>) -> FullOutput {
+        self.frame_focused(true, events, dropped)
+    }
+
+    fn frame_focused(
+        &mut self,
+        focused: bool,
+        events: Vec<Event>,
+        dropped: Vec<Dropped>,
+    ) -> FullOutput {
         crate::ui::style::headless(
             &self.ctx,
             RawInput {
+                focused,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 dropped_files: dropped.into_iter().map(|f| Arc::new(f) as _).collect(),
@@ -116,7 +126,7 @@ impl<'a> Harness<'a> {
 }
 
 /// Windows reports only keys. This clipboard holds no text, as after a screenshot.
-const KEYS: Reported = Reported::Keys(|_| Err(std::io::Error::other("no text")));
+const KEYS: Reported = Reported::Keys(|_, _| Err(std::io::Error::other("no text")));
 
 /// Ctrl as egui reports it off a Mac, where it is also the shortcut key.
 const CTRL: Modifiers = Modifiers {
@@ -384,7 +394,7 @@ fn a_paste_key_without_text_still_asks_once() {
     assert_eq!(asked(&mut h), FROM_WINIT);
     // Text comes with the key, so nothing else looks at the clipboard.
     h.tabs.tabs[0].monitor = None;
-    let text = Reported::Keys(|_| Ok("text".into()));
+    let text = Reported::Keys(|_, _| Ok("text".into()));
     h.ctx
         .with_plugin(|s: &mut Shortcuts| *s = Shortcuts::new(text));
     h.frame(tap(CTRL, Key::V, None), vec![]);
@@ -420,6 +430,849 @@ fn a_held_paste_key_does_not_cancel_its_own_paste() {
         // Any other key gives it up.
         h.frame(tap(Modifiers::NONE, Key::A, None), vec![]);
         assert!(reading.stopped());
+    }
+}
+
+/// File pastes and drops share dialect quoting and worker-side recipient
+/// verification, including unfocused Explorer drops, focus-loss invalidation,
+/// same-frame typing cancellation, a real nested child transition with the
+/// production verifier, and terminal exit while a review is open.
+#[cfg(windows)]
+#[test]
+fn copied_files_and_drops_verify_recipient_and_review_eligibility() {
+    use pirogue::terminal::{Recipient, clipboard::Paste};
+    let dir = tempfile::tempdir().unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let mut h = Harness::program(dir.path(), &system.join("cmd.exe"), vec!["/d".into()]);
+    h.wait("prompt", |t| t.display.text().contains('>'));
+    let pid = h.tabs.tabs[0].term.child_pid();
+    let expected = Recipient::current(pid).unwrap();
+    assert!(expected.matches_current(pid));
+
+    // Dropping a drive root and path onto an unfocused window runs through the
+    // shared worker and applies Cmd quoting ("C:\.").
+    h.frame_focused(
+        false,
+        vec![],
+        vec![
+            Dropped(PathBuf::from(r"C:\")),
+            Dropped(PathBuf::from(r"D:\drop-ok")),
+        ],
+    );
+    let start = Instant::now();
+    loop {
+        h.frame_focused(false, vec![], vec![]);
+        let s = unwrapped(&h.tabs.tabs[0].term);
+        if s.contains(r#""C:\.""#) && s.contains(r#""D:\drop-ok""#) {
+            break;
+        }
+        assert!(start.elapsed() < pirogue::PATIENCE, "unfocused drop failed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Losing window focus via RawInput invalidates an already-focused review.
+    h.frame(vec![], vec![]);
+    let big_unfocused = format!("{}\"C:\\unfocused-blocked\" ", "x".repeat(4090));
+    h.tabs.tabs[0].deliver(
+        &h.ctx,
+        Ok(Paste::Files {
+            paste: input::prepare_paste(&big_unfocused).unwrap(),
+            expected: expected.clone(),
+        }),
+    );
+    assert!(h.tabs.tabs[0].review.is_some());
+    h.frame_focused(false, vec![], vec![]);
+    assert!(h.tabs.tabs[0].review.is_none());
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("Paste canceled when the window lost focus.")
+    );
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_none());
+    h.frame(vec![], vec![]);
+
+    // Ordering 1 (cancellation wins): an in-flight verified send canceled by
+    // same-frame Enter drops its PasteGuard before the worker reaches send_if_current,
+    // reports cancellation, and never writes to the PTY.
+    h.tabs.tabs[0].error = None;
+    let (release, done) = h.tabs.tabs[0].blocking_send(b"\"C:\\same-frame-blocked\" ".to_vec());
+    h.send(enter());
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_none());
+    assert_eq!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Paste canceled by new input")
+    );
+    let _ = release.send(());
+    let _ = done.recv_timeout(pirogue::PATIENCE);
+    h.send(Event::Text("echo AFTER-CANCEL".into()));
+    h.send(enter());
+    h.wait("marker after canceled send", |t| {
+        t.display.text().contains("AFTER-CANCEL")
+    });
+    assert!(!unwrapped(&h.tabs.tabs[0].term).contains("same-frame-blocked"));
+
+    // Ordering 2 (enqueue wins): when the worker finishes send_if_current BEFORE
+    // the next frame arrives with Enter, cancel() observes AlreadySent under the
+    // generation lock and does NOT falsely claim "Paste canceled by new input".
+    h.tabs.tabs[0].error = None;
+    let (release, done) = h.tabs.tabs[0].blocking_send(b"echo ENQUEUE-WON".to_vec());
+    let _ = release.send(());
+    done.recv_timeout(pirogue::PATIENCE)
+        .expect("worker did not finish send_if_current");
+    h.send(enter());
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_none());
+    assert_ne!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Paste canceled by new input")
+    );
+    h.wait("enqueued paste executed by enter", |t| {
+        t.display.text().contains("ENQUEUE-WON")
+    });
+
+    // Canceling an in-flight paste/drop worker records the reason instead of failing silently.
+    h.tabs.tabs[0].error = None;
+    let _holding = h.tabs.tabs[0].clipboard.wait_forever();
+    h.tabs.hidden();
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("Paste canceled when the window was hidden.")
+    );
+    h.frame(vec![], vec![]);
+
+    // Start a real nested child cmd.exe so the foreground recipient changes, then
+    // confirm a review bound to the outer cmd.exe with the production verifier.
+    h.tabs.tabs[0].error = None;
+    h.frame(interrupt(), vec![]);
+    h.send(Event::Text("cmd /d /k echo NESTED-READY".into()));
+    h.send(enter());
+    h.wait("nested cmd.exe output", |t| {
+        t.display.text().contains("NESTED-READY")
+    });
+    let start = Instant::now();
+    while expected.matches_current(pid) {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "nested cmd.exe child did not appear"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let big_changed = format!("{}\"C:\\changed-blocked\" ", "y".repeat(4090));
+    h.tabs.tabs[0].deliver(
+        &h.ctx,
+        Ok(Paste::Files {
+            paste: input::prepare_paste(&big_changed).unwrap(),
+            expected: expected.clone(),
+        }),
+    );
+    assert!(h.tabs.tabs[0].review.is_some());
+    // Uses the default production verifier on the background worker.
+    h.tabs.tabs[0].confirm_review(&h.ctx, true, true);
+    let start = Instant::now();
+    while h.tabs.tabs[0].error.is_none() {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "background recipient check did not report the program change"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("The active program changed. Paste again.")
+    );
+    assert!(!unwrapped(&h.tabs.tabs[0].term).contains("changed-blocked"));
+
+    // Exit the nested child so the outer cmd.exe is active again.
+    h.tabs.tabs[0].error = None;
+    h.send(Event::Text("exit".into()));
+    h.send(enter());
+    let start = Instant::now();
+    while !expected.matches_current(pid) {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "outer cmd.exe did not become active again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Queue a ready short file-paste job while outer cmd.exe is active, then
+    // change the real child process BEFORE polling it. The off-UI-thread send
+    // worker must re-verify adjacent to PTY enqueue and reject it.
+    h.tabs.tabs[0].error = None;
+    h.tabs.tabs[0].clipboard.ready_job(
+        Paste::Files {
+            paste: input::prepare_paste("\"C:\\late-short-blocked\" ").unwrap(),
+            expected: expected.clone(),
+        },
+        false,
+    );
+    h.tabs.tabs[0]
+        .term
+        .type_bytes(b"cmd /d /k echo LATE-CHANGE\r".to_vec());
+    let start = Instant::now();
+    while expected.matches_current(pid) {
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "nested cmd.exe did not start before polling ready results"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let start = Instant::now();
+    while h.tabs.tabs[0].error.is_none() {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "off-UI-thread send worker did not reject changed child"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("The active program changed. Paste again.")
+    );
+    assert!(!h.tabs.tabs[0].clipboard.busy());
+
+    h.wait("late-change child visible", |t| {
+        t.display.text().contains("LATE-CHANGE")
+    });
+    assert!(!unwrapped(&h.tabs.tabs[0].term).contains("late-short-blocked"));
+
+    // Exit the nested child so the outer cmd.exe is active again, then confirm a
+    // >4 KiB review bound to the outer cmd.exe with the production verifier.
+    h.tabs.tabs[0].error = None;
+    h.send(Event::Text("exit".into()));
+    h.send(enter());
+    let start = Instant::now();
+    while !expected.matches_current(pid) {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "outer cmd.exe did not become active again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let big_ok = format!("{}\"C:\\review-ok\" ", "z".repeat(4090));
+    assert!(big_ok.len() > 4096);
+    h.tabs.tabs[0].deliver(
+        &h.ctx,
+        Ok(Paste::Files {
+            paste: input::prepare_paste(&big_ok).unwrap(),
+            expected: expected.clone(),
+        }),
+    );
+    assert_eq!(
+        h.tabs.tabs[0]
+            .review
+            .as_ref()
+            .and_then(|r| r.expected.as_ref()),
+        Some(&expected)
+    );
+    h.tabs.tabs[0].confirm_review(&h.ctx, true, true);
+    assert!(h.tabs.tabs[0].review.is_none());
+    h.wait("reviewed file paste via production verifier", |t| {
+        unwrapped(t).contains("review-ok")
+    });
+    assert!(!unwrapped(&h.tabs.tabs[0].term).contains("unfocused-blocked"));
+
+    // Open a review while the terminal is still alive, then let the shell exit;
+    // the open review is dismissed with an exit error instead of dropping silently.
+    h.tabs.tabs[0].error = None;
+    h.frame(interrupt(), vec![]);
+    let big_exit = format!("{}\"C:\\exit-blocked\" ", "w".repeat(4090));
+    h.tabs.tabs[0].deliver(
+        &h.ctx,
+        Ok(Paste::Files {
+            paste: input::prepare_paste(&big_exit).unwrap(),
+            expected,
+        }),
+    );
+    assert!(h.tabs.tabs[0].review.is_some());
+    assert!(!h.tabs.tabs[0].term.exited());
+    h.tabs.tabs[0].term.type_bytes(b"exit\r".to_vec());
+    h.wait("cmd exit while review open", Terminal::exited);
+    // The PTY reader thread can flip `exited()` after `Tabs::confirm` ran on the waiting frame.
+    h.frame(vec![], vec![]);
+    assert!(h.tabs.tabs[0].review.is_none());
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("The terminal exited before the paste was sent.")
+    );
+}
+
+/// Because `interact` runs against the refreshed terminal mode and actual surface
+/// before `poll_paste`, a reportable pointer move or captured click in the same
+/// frame cancels a ready paste before any send worker can start, while clicks
+/// outside the pane and zero-step fractional wheel deltas leave pending pastes intact.
+#[test]
+fn mouse_motion_and_click_cancel_ready_paste_before_delivery() {
+    use pirogue::terminal::{Recipient, clipboard::Paste};
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let mut h = {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        Harness::program(
+            dir.path(),
+            &system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+            vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                concat!(
+                    "$k = Add-Type -Name K32 -Namespace T -PassThru -MemberDefinition ",
+                    "'[DllImport(\"kernel32.dll\")] public static extern IntPtr GetStdHandle(int n); ",
+                    "[DllImport(\"kernel32.dll\")] public static extern bool SetConsoleMode(IntPtr h, uint m);'; ",
+                    "$k::SetConsoleMode($k::GetStdHandle(-10), 0x0290) | Out-Null; ",
+                    "[Console]::Write([char]27+'[?1003h'+[char]27+'[?1006hREADY'); ",
+                    "[Console]::In.ReadLine() | Out-Null"
+                )
+                .into(),
+            ],
+        )
+    };
+    #[cfg(unix)]
+    let mut h = raw_program(
+        dir.path(),
+        "printf '\\033[?1003h\\033[?1006hREADY\\r\\n'; cat",
+    );
+    h.wait("mouse motion child ready", |t| {
+        t.display.text().contains("READY")
+    });
+    assert!(
+        h.tabs.tabs[0]
+            .term
+            .display
+            .mode
+            .contains(TermMode::MOUSE_MOTION),
+        "mode={:?} text={:?}",
+        h.tabs.tabs[0].term.display.mode,
+        h.tabs.tabs[0].term.display.text()
+    );
+    let expected = Recipient::current(h.tabs.tabs[0].term.child_pid()).unwrap();
+
+    // Establish hover inside the terminal pane.
+    h.send(Event::PointerMoved(pos2(200., 200.)));
+
+    // Queue a ready short file paste, then deliver a same-frame reportable pointer
+    // move to a new cell: `interact` must cancel it before `poll_paste` starts a send.
+    h.tabs.tabs[0].clipboard.ready_job(
+        Paste::Files {
+            paste: input::prepare_paste("\"C:\\motion-blocked\" ").unwrap(),
+            expected,
+        },
+        true,
+    );
+    h.send(Event::PointerMoved(pos2(360., 260.)));
+    assert!(!h.tabs.tabs[0].clipboard.busy());
+    assert_eq!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Paste canceled by new input")
+    );
+
+    // Captured click inside the terminal cancels an in-flight verified send.
+    let (release, done) = h.tabs.tabs[0].blocking_send(b"\"C:\\mouse-canceled\" ".to_vec());
+    h.send(button(pos2(360., 260.), true));
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_none());
+    assert_eq!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Paste canceled by new input")
+    );
+    let _ = release.send(());
+    let _ = done.recv_timeout(pirogue::PATIENCE);
+    h.send(button(pos2(360., 260.), false));
+
+    // Click outside the terminal pane (toolbar area) does NOT cancel a pending
+    // verified send.
+    let (release, done) = h.tabs.tabs[0].blocking_send(b"".to_vec());
+    h.send(button(pos2(5., 5.), true));
+    h.send(button(pos2(5., 5.), false));
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_some());
+    let _ = release.send(());
+    let _ = done.recv_timeout(pirogue::PATIENCE);
+    h.frame(vec![], vec![]);
+
+    // Re-establish hover inside the terminal pane before arming a fresh pending
+    // send so the wheel handler actually runs: a sub-cell fractional delta
+    // (`step == 0`) leaves the send intact, while a reportable wheel tick
+    // cancels it.
+    h.send(Event::PointerMoved(pos2(200., 200.)));
+    let (release, done) = h.tabs.tabs[0].blocking_send(b"\"C:\\wheel-canceled\" ".to_vec());
+    h.send(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., 0.01),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_some());
+    h.send(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., 100.),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    assert!(h.tabs.tabs[0].clipboard.confirm.is_none());
+    assert_eq!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Paste canceled by new input")
+    );
+    let _ = release.send(());
+    let _ = done.recv_timeout(pirogue::PATIENCE);
+    h.frame(vec![], vec![]);
+
+    let s = unwrapped(&h.tabs.tabs[0].term);
+    assert!(
+        !s.contains("motion-blocked")
+            && !s.contains("mouse-canceled")
+            && !s.contains("wheel-canceled")
+    );
+}
+
+fn find_shape_text(shapes: &[egui::Shape], label: &str) -> Option<Pos2> {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                return Some(text.visual_bounding_rect().center());
+            }
+            egui::Shape::Vec(nested) => {
+                if let Some(pos) = find_shape_text(nested, label) {
+                    return Some(pos);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_label(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
+    for clipped in &output.shapes {
+        if let Some(pos) = find_shape_text(std::slice::from_ref(&clipped.shape), label) {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn secondary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// Selecting Paste (or the Send image shortcut submenu) from the right-click
+/// context menu closes the popup before `poll_paste`, so the new job is not
+/// canceled by stale pre-interaction `focused == false`. Opening the context
+/// menu while a focus-required paste is already ready cancels that stale paste.
+#[test]
+fn context_menu_paste_does_not_cancel_itself() {
+    use pirogue::terminal::{Recipient, clipboard::Paste};
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("cmd.exe"),
+        vec!["/d".into()],
+    );
+    #[cfg(unix)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "printf '>'; exec cat".into()],
+    );
+    let mut h = Harness::program(dir.path(), &exe, args);
+    h.wait("prompt", |t| t.display.text().contains('>'));
+    let expected = Recipient::current(h.tabs.tabs[0].term.child_pid()).unwrap();
+    h.tabs.tabs[0].clipboard.paste_source = Some(|pid, _, request| match request.mode() {
+        pirogue::terminal::clipboard::Mode::Paste => {
+            let expected = Recipient::current(pid)?;
+            Ok(Paste::Files {
+                paste: input::prepare_paste("from-context-menu ").unwrap(),
+                expected,
+            })
+        }
+        pirogue::terminal::clipboard::Mode::CtrlV => Ok(Paste::Shortcut {
+            client: "agy",
+            keys: b"FROM-SUBMENU ",
+        }),
+        _ => Ok(Paste::Handled),
+    });
+
+    // Right-clicking to open the menu while a ready paste is waiting cancels
+    // that pre-existing focus-required paste instead of delivering behind the menu.
+    let anchor = pos2(200., 200.);
+    h.send(Event::PointerMoved(anchor));
+    h.send(secondary_button(anchor, true));
+    h.tabs.tabs[0].clipboard.ready_job(
+        Paste::Files {
+            paste: input::prepare_paste("stale-behind-menu ").unwrap(),
+            expected,
+        },
+        true,
+    );
+    h.send(secondary_button(anchor, false));
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(!h.tabs.tabs[0].clipboard.busy());
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("Paste canceled when focus changed.")
+    );
+
+    // Run one layout frame so the popup settles at its rendered rect, then click Paste.
+    let menu = h.frame(vec![], vec![]);
+    let paste_pos = find_label(&menu, "Paste").expect("Paste button in context menu");
+    h.send(Event::PointerMoved(paste_pos));
+    h.send(button(paste_pos, true));
+    h.send(button(paste_pos, false));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(
+        h.tabs.tabs[0].error.is_none(),
+        "unexpected error after clicking Paste: {:?}",
+        h.tabs.tabs[0].error
+    );
+    h.wait("context menu paste delivered", |t| {
+        unwrapped(t).contains("from-context-menu")
+    });
+    assert!(h.tabs.tabs[0].error.is_none());
+
+    // Also exercise the nested "Send image shortcut" submenu (uses Popup::close_all).
+    h.send(Event::PointerMoved(anchor));
+    h.send(secondary_button(anchor, true));
+    h.send(secondary_button(anchor, false));
+    let menu = h.frame(vec![], vec![]);
+    let sub_pos = find_label(&menu, "Send image shortcut").expect("Send image shortcut menu entry");
+    h.send(Event::PointerMoved(sub_pos));
+    let submenu = h.frame(vec![], vec![]);
+    let ctrl_v_pos = find_label(&submenu, "Ctrl+V    Codex, agy").expect("Ctrl+V submenu button");
+    h.send(Event::PointerMoved(ctrl_v_pos));
+    h.send(button(ctrl_v_pos, true));
+    h.send(button(ctrl_v_pos, false));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(
+        h.tabs.tabs[0].error.is_none(),
+        "unexpected error after clicking submenu: {:?}",
+        h.tabs.tabs[0].error
+    );
+    // Immediate completion via `Job::done` must deliver on the menu-close frame
+    // itself rather than being dropped by stale pre-interaction `self.focus`.
+    assert_eq!(
+        h.tabs.tabs[0].clipboard.status(),
+        Some("Sent image paste shortcut to agy")
+    );
+    h.wait("submenu paste shortcut delivered", |t| {
+        unwrapped(t).contains("FROM-SUBMENU")
+    });
+    let text = unwrapped(&h.tabs.tabs[0].term);
+    assert!(!text.contains("stale-behind-menu"));
+}
+
+/// When the terminal pane is too small to render or handle input (< 45x32),
+/// `Tab::show` cancels any pending paste instead of polling and starting a
+/// send worker while dropping same-frame input.
+#[test]
+fn small_pane_cancels_ready_paste_before_input() {
+    use pirogue::terminal::{Recipient, clipboard::Paste};
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("cmd.exe"),
+        vec!["/d".into()],
+    );
+    #[cfg(unix)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "printf '>'; exec cat".into()],
+    );
+    let mut h = Harness::program(dir.path(), &exe, args);
+    h.wait("prompt", |t| t.display.text().contains('>'));
+    let expected = Recipient::current(h.tabs.tabs[0].term.child_pid()).unwrap();
+
+    for needs_focus in [true, false] {
+        h.tabs.tabs[0].error = None;
+        h.tabs.tabs[0].clipboard.ready_job(
+            Paste::Files {
+                paste: input::prepare_paste("small-pane-blocked ").unwrap(),
+                expected: expected.clone(),
+            },
+            needs_focus,
+        );
+        h.size = vec2(40., 30.);
+        h.frame(vec![enter(), Event::Text("x".into())], vec![]);
+        assert!(
+            !h.tabs.tabs[0].clipboard.busy(),
+            "needs_focus={needs_focus} must not start send worker when pane is too small"
+        );
+        assert_eq!(
+            h.tabs.tabs[0].error.as_deref(),
+            Some("Paste canceled because the terminal pane is too small.")
+        );
+        h.size = vec2(800., 500.);
+        h.frame(vec![], vec![]);
+    }
+
+    h.send(Event::Text("echo SMALL-OK".into()));
+    h.send(enter());
+    h.wait("shell still responsive after small pane", |t| {
+        unwrapped(t).contains("SMALL-OK")
+    });
+    assert!(!unwrapped(&h.tabs.tabs[0].term).contains("small-pane-blocked"));
+}
+
+/// On Windows, `Ctrl+V` first probes for clipboard text in `Shortcuts`, then
+/// falls back to the terminal's file/image paste request. Preserving the
+/// `Request` across both steps ensures a clipboard replacement between the
+/// text probe and fallback is rejected rather than accepted under a fresh
+/// sequence number, while empty-text delayed rendering propagates cleanly.
+#[cfg(windows)]
+#[test]
+fn windows_keyboard_paste_preserves_sequence_across_text_probe_fallback() {
+    use pirogue::terminal::clipboard::{Mode, Paste, Request};
+    use std::{
+        num::NonZeroU32,
+        sync::atomic::{AtomicU8, AtomicU32, Ordering},
+    };
+
+    static SEQ: AtomicU32 = AtomicU32::new(10);
+    // 0: replace after no-text probe; 1: unchanged no-text probe;
+    // 2: empty-text delayed render (accepts); 3: empty-text delayed render then external replace.
+    static SCENARIO: AtomicU8 = AtomicU8::new(0);
+
+    fn make_req(mode: Mode) -> Request {
+        Request::with_sequence(mode, NonZeroU32::new(SEQ.load(Ordering::SeqCst)))
+    }
+    fn probe_text(req: &mut Request, _: &pirogue::job::Control) -> std::io::Result<String> {
+        let current = NonZeroU32::new(SEQ.load(Ordering::SeqCst));
+        req.check_with(current)?;
+        match SCENARIO.load(Ordering::SeqCst) {
+            0 => {
+                // Simulate another program replacing the clipboard between the
+                // text probe and the terminal's fallback request.
+                SEQ.store(11, Ordering::SeqCst);
+                Err(std::io::Error::other("no text"))
+            }
+            1 => Err(std::io::Error::other("no text")),
+            2 => {
+                SEQ.store(31, Ordering::SeqCst);
+                req.accept_sequence(NonZeroU32::new(31));
+                Ok(String::new())
+            }
+            4 => {
+                // First press is a skipped repeat while seq is 50; clipboard then
+                // changes to 51 before a release + fresh press in the same frame.
+                let cur = SEQ.load(Ordering::SeqCst);
+                if cur == 50 {
+                    SEQ.store(51, Ordering::SeqCst);
+                }
+                Err(std::io::Error::other("no text"))
+            }
+            _ => {
+                req.accept_sequence(NonZeroU32::new(41));
+                SEQ.store(42, Ordering::SeqCst);
+                Ok(String::new())
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let mut h = Harness::program(dir.path(), &system.join("cmd.exe"), vec!["/d".into()]);
+    h.wait("prompt", |t| t.display.text().contains('>'));
+    h.ctx.with_plugin(|s: &mut Shortcuts| {
+        *s = Shortcuts::new(Reported::Keys(probe_text)).with_request(make_req);
+    });
+    h.tabs.tabs[0].clipboard.paste_source = Some(|_, _, request| {
+        assert_eq!(request.mode(), Mode::Paste);
+        request.check_with(NonZeroU32::new(SEQ.load(Ordering::SeqCst)))?;
+        let text = match SCENARIO.load(Ordering::SeqCst) {
+            0 => "REPLACED-CLIPBOARD ",
+            1 => "UNCHANGED-FILES ",
+            2 => "DELAYED-TEXT-FILES ",
+            4 => "FRESH-AFTER-REPEAT ",
+            _ => "STALE-AFTER-DELAYED ",
+        };
+        Ok(Paste::Text(text.into()))
+    });
+
+    // 1. Replacement between text probe (seq 10) and fallback (seq 11) is rejected.
+    SEQ.store(10, Ordering::SeqCst);
+    SCENARIO.store(0, Ordering::SeqCst);
+    h.frame(tap(CTRL, Key::V, None), vec![]);
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("Clipboard changed. Paste again.")
+    );
+
+    // 2. Unchanged sequence (20 -> 20) succeeds and delivers.
+    SEQ.store(20, Ordering::SeqCst);
+    SCENARIO.store(1, Ordering::SeqCst);
+    h.frame(tap(CTRL, Key::V, None), vec![]);
+    assert!(h.tabs.tabs[0].error.is_none());
+    h.wait("unchanged fallback delivered", |t| {
+        unwrapped(t).contains("UNCHANGED-FILES")
+    });
+
+    // 3. Empty-text delayed rendering (30 -> 31 while locked) propagates 31 and succeeds.
+    SEQ.store(30, Ordering::SeqCst);
+    SCENARIO.store(2, Ordering::SeqCst);
+    h.frame(tap(CTRL, Key::V, None), vec![]);
+    assert!(h.tabs.tabs[0].error.is_none());
+    h.wait("delayed-render fallback delivered", |t| {
+        unwrapped(t).contains("DELAYED-TEXT-FILES")
+    });
+
+    // 4. External replacement after empty-text delayed rendering (41 -> 42) is rejected.
+    SEQ.store(40, Ordering::SeqCst);
+    SCENARIO.store(3, Ordering::SeqCst);
+    h.frame(tap(CTRL, Key::V, None), vec![]);
+    assert_eq!(
+        h.tabs.tabs[0].error.as_deref(),
+        Some("Clipboard changed. Paste again.")
+    );
+
+    // 5. A held-key repeat followed by release + fresh press in the same frame
+    // discards the repeat's stale fallback (50) and delivers the fresh press (51).
+    h.tabs.tabs[0].error = None;
+    h.ctx.input_mut(|i| i.keys_down.insert(Key::V));
+    SEQ.store(50, Ordering::SeqCst);
+    SCENARIO.store(4, Ordering::SeqCst);
+    h.frame(
+        vec![
+            key(Key::V, CTRL, true),
+            key(Key::V, CTRL, false),
+            key(Key::V, CTRL, true),
+            key(Key::V, CTRL, false),
+        ],
+        vec![],
+    );
+    assert!(
+        h.tabs.tabs[0].error.is_none(),
+        "unexpected error after repeat+fresh press: {:?}",
+        h.tabs.tabs[0].error
+    );
+    h.wait("fresh press after repeat delivered", |t| {
+        unwrapped(t).contains("FRESH-AFTER-REPEAT")
+    });
+
+    let text = unwrapped(&h.tabs.tabs[0].term);
+    assert!(!text.contains("REPLACED-CLIPBOARD"));
+    assert!(!text.contains("STALE-AFTER-DELAYED"));
+}
+
+/// External file drops do not carry release coordinates, so split view rejects
+/// them cleanly even if the pointer crossed the divider before polling, while
+/// closing the split allows single-pane drops again.
+#[test]
+fn split_pane_drops_are_rejected_as_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("cmd.exe"),
+        vec!["/d".into()],
+    );
+    #[cfg(unix)]
+    let (exe, args): (PathBuf, Vec<String>) = (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "printf '>'; exec cat".into()],
+    );
+    let mut h = Harness::program(dir.path(), &exe, args.clone());
+    let second = Terminal::spawn(
+        &exe,
+        args,
+        dir.path(),
+        h.tabs.grid,
+        Theme::BAYOU.paint().palette(),
+        h.tabs.wake.clone(),
+        None,
+        true,
+    );
+    h.tabs.add(
+        second,
+        dir.path(),
+        Profile::System,
+        None,
+        "Second".into(),
+        None,
+    );
+    let left_id = h.tabs.tabs[0].id;
+    let right_id = h.tabs.tabs[1].id;
+    h.tabs.pair = Some(Pair {
+        ids: [left_id, right_id],
+        fraction: 0.5,
+        stacked: false,
+    });
+    h.tabs.choose(left_id);
+    let start = Instant::now();
+    while !h
+        .tabs
+        .tabs
+        .iter()
+        .all(|t| t.term.display.text().contains('>'))
+    {
+        h.frame(vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "split prompts not ready"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.tabs.active, left_id);
+
+    // Pointer starts over left pane, then crosses the divider to right pane
+    // before/during the drop frame — split view must reject rather than guess.
+    h.frame_focused(true, vec![Event::PointerMoved(pos2(200., 300.))], vec![]);
+    h.frame_focused(
+        false,
+        vec![Event::PointerMoved(pos2(800., 300.))],
+        vec![Dropped(PathBuf::from("split-crossed-blocked"))],
+    );
+    let expected_split_error = if cfg!(windows) {
+        "Close the split to drop files, or copy and paste them into the active pane."
+    } else {
+        "Close the split to drop files into the active pane."
+    };
+    assert_eq!(h.tabs.error.as_deref(), Some(expected_split_error));
+    assert_eq!(h.tabs.active, left_id);
+    assert!(h.tabs.tabs.iter().all(|t| !t.clipboard.busy()));
+
+    // Dropping after PointerGone in split view is also rejected.
+    h.tabs.error = None;
+    h.frame_focused(false, vec![Event::PointerGone], vec![]);
+    h.frame_focused(
+        false,
+        vec![],
+        vec![Dropped(PathBuf::from("split-gone-blocked"))],
+    );
+    assert_eq!(h.tabs.error.as_deref(), Some(expected_split_error));
+    assert!(h.tabs.tabs.iter().all(|t| !t.clipboard.busy()));
+    h.frame(vec![], vec![]);
+    assert!(h.tabs.tabs.iter().all(|t| {
+        let s = unwrapped(&t.term);
+        !s.contains("split-crossed-blocked") && !s.contains("split-gone-blocked")
+    }));
+
+    // Closing the split clears the warning and allows dropping into the single pane.
+    h.tabs.pair = None;
+    h.frame_focused(
+        false,
+        vec![],
+        vec![Dropped(dir.path().join("single-pane-ok"))],
+    );
+    assert!(h.tabs.error.is_none());
+    let start = Instant::now();
+    while !unwrapped(&h.tabs.tabs[0].term).contains("single-pane-ok") {
+        h.frame_focused(false, vec![], vec![]);
+        assert!(
+            start.elapsed() < pirogue::PATIENCE,
+            "single-pane drop did not reach terminal after closing split"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
