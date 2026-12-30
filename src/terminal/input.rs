@@ -5,7 +5,7 @@ use crate::files::{invalid, unsafe_char};
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Key, Modifiers};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Shift+Enter asks the foreground program for a line break instead of a
 /// submit. Unix programs read a bare line feed as Ctrl+J. A Windows
@@ -143,6 +143,8 @@ pub fn mouse(
 /// The most text that moves between the clipboard and a terminal at once, in either direction:
 /// a paste, a program's clipboard write or the answer to its clipboard read.
 pub const TEXT_LIMIT: usize = 64 << 20;
+/// The most file paths accepted in a single drop or clipboard file paste.
+pub const MAX_PATHS: usize = 4096;
 /// The most bytes typed into a terminal at once: a base64 clipboard answer to `TEXT_LIMIT` bytes,
 /// with its escape sequence.
 pub const INPUT_LIMIT: usize = TEXT_LIMIT.div_ceil(3) * 4 + 64;
@@ -153,11 +155,16 @@ pub const INPUT_LIMIT: usize = TEXT_LIMIT.div_ceil(3) * 4 + 64;
 pub struct Checked {
     text: String,
     review: bool,
+    lines: usize,
 }
 
 impl Checked {
     pub fn text(&self) -> &str {
         &self.text
+    }
+    /// Number of lines in `text` (a trailing newline ends the last line).
+    pub fn lines(&self) -> usize {
+        self.lines
     }
     /// Text with a newline or tab, or over 4 KiB, can run commands or hide them. Ask first.
     pub fn needs_review(&self) -> bool {
@@ -197,15 +204,22 @@ pub fn prepare_paste(text: &str) -> io::Result<Checked> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut review = text.len() > 4096;
+    let mut newlines = 0usize;
     while let Some(c) = chars.next() {
         match c {
             '\r' => {
                 chars.next_if_eq(&'\n');
                 out.push('\n');
+                newlines += 1;
                 review = true;
             }
-            '\n' | '\t' => {
-                out.push(c);
+            '\n' => {
+                out.push('\n');
+                newlines += 1;
+                review = true;
+            }
+            '\t' => {
+                out.push('\t');
                 review = true;
             }
             c if crate::files::unsafe_text_char(c) => {
@@ -216,30 +230,179 @@ pub fn prepare_paste(text: &str) -> io::Result<Checked> {
             c => out.push(c),
         }
     }
-    Ok(Checked { text: out, review })
+    let lines = if out.is_empty() {
+        0
+    } else if out.ends_with('\n') {
+        newlines
+    } else {
+        newlines + 1
+    };
+    Ok(Checked {
+        text: out,
+        review,
+        lines,
+    })
 }
 
-pub fn path_word(profile: Profile, path: &Path) -> io::Result<String> {
+/// Shell quoting dialect used when formatting filesystem paths as literal arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Piro,
+    PowerShell,
+    Cmd,
+    Posix,
+    Fish,
+}
+
+impl Shell {
+    pub fn from_profile(profile: Profile) -> Self {
+        match profile {
+            Profile::Piro => Self::Piro,
+            #[cfg(windows)]
+            Profile::System => Self::Cmd,
+            #[cfg(not(windows))]
+            Profile::System => Self::Posix,
+        }
+    }
+}
+
+fn push_checked(out: &mut String, text: &str, limit: usize) -> io::Result<()> {
+    if out.len().saturating_add(text.len()) > limit {
+        return Err(invalid(format!(
+            "Paths exceed {} MiB",
+            (limit >> 20).max(1)
+        )));
+    }
+    out.push_str(text);
+    Ok(())
+}
+
+fn push_char_checked(out: &mut String, c: char, limit: usize) -> io::Result<()> {
+    if out.len().saturating_add(c.len_utf8()) > limit {
+        return Err(invalid(format!(
+            "Paths exceed {} MiB",
+            (limit >> 20).max(1)
+        )));
+    }
+    out.push(c);
+    Ok(())
+}
+
+fn push_word_for(shell: Shell, path: &Path, out: &mut String, limit: usize) -> io::Result<()> {
     let s = path
         .to_str()
         .filter(|s| !s.chars().any(unsafe_char))
         .ok_or_else(|| invalid("This path cannot be safely typed into a terminal"))?;
-    if profile == Profile::Piro {
-        return crate::shell::quoted(s);
-    }
-    #[cfg(windows)]
-    {
-        if s.contains(['%', '!', '"']) {
-            return Err(invalid(
-                "Command Prompt can expand this path. Use the native shell instead.",
-            ));
+    let start = out.len();
+    let res = (|| -> io::Result<()> {
+        match shell {
+            Shell::Piro => {
+                push_char_checked(out, '\'', limit)?;
+                for c in s.chars() {
+                    push_char_checked(out, c, limit)?;
+                    if c == '\'' {
+                        push_char_checked(out, '\'', limit)?;
+                    }
+                }
+                push_char_checked(out, '\'', limit)
+            }
+            Shell::PowerShell => {
+                // PowerShell treats ASCII and Unicode single quotes as string delimiters inside '...'.
+                push_char_checked(out, '\'', limit)?;
+                for c in s.chars() {
+                    push_char_checked(out, c, limit)?;
+                    if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+                        push_char_checked(out, c, limit)?;
+                    }
+                }
+                push_char_checked(out, '\'', limit)
+            }
+            Shell::Cmd => {
+                if s.contains(['%', '!', '"']) {
+                    return Err(invalid(
+                        "Command Prompt can expand this path. Use the native shell instead.",
+                    ));
+                }
+                // A trailing backslash before the closing quote escapes it in Windows CRT argv parsing.
+                let dot = s.ends_with('\\');
+                let needed = s.len().saturating_add(2 + usize::from(dot));
+                if out.len().saturating_add(needed) > limit {
+                    return Err(invalid(format!(
+                        "Paths exceed {} MiB",
+                        (limit >> 20).max(1)
+                    )));
+                }
+                out.push('"');
+                out.push_str(s);
+                if dot {
+                    out.push('.');
+                }
+                out.push('"');
+                Ok(())
+            }
+            Shell::Posix => {
+                push_char_checked(out, '\'', limit)?;
+                for c in s.chars() {
+                    if c == '\'' {
+                        push_checked(out, "'\\''", limit)?;
+                    } else {
+                        push_char_checked(out, c, limit)?;
+                    }
+                }
+                push_char_checked(out, '\'', limit)
+            }
+            Shell::Fish => {
+                push_char_checked(out, '\'', limit)?;
+                for c in s.chars() {
+                    if matches!(c, '\\' | '\'') {
+                        push_char_checked(out, '\\', limit)?;
+                    }
+                    push_char_checked(out, c, limit)?;
+                }
+                push_char_checked(out, '\'', limit)
+            }
         }
-        Ok(format!("\"{s}\""))
+    })();
+    if res.is_err() {
+        out.truncate(start);
     }
-    #[cfg(not(windows))]
-    {
-        Ok(format!("'{}'", s.replace('\'', "'\\''")))
+    res
+}
+
+pub fn path_word_for(shell: Shell, path: &Path) -> io::Result<String> {
+    let mut out = String::new();
+    push_word_for(shell, path, &mut out, TEXT_LIMIT)?;
+    Ok(out)
+}
+
+pub fn path_word(profile: Profile, path: &Path) -> io::Result<String> {
+    path_word_for(Shell::from_profile(profile), path)
+}
+
+fn path_words_with(
+    shell: Shell,
+    paths: &[PathBuf],
+    max_paths: usize,
+    max_bytes: usize,
+) -> io::Result<String> {
+    if paths.len() > max_paths {
+        return Err(invalid(format!("Too many paths (limit {max_paths})")));
     }
+    let mut words = String::new();
+    let word_limit = max_bytes.saturating_sub(1);
+    for path in paths {
+        push_word_for(shell, path, &mut words, word_limit)?;
+        push_char_checked(&mut words, ' ', max_bytes)?;
+    }
+    Ok(words)
+}
+
+pub fn path_words_for(shell: Shell, paths: &[PathBuf]) -> io::Result<String> {
+    path_words_with(shell, paths, MAX_PATHS, TEXT_LIMIT)
+}
+
+pub fn path_words(profile: Profile, paths: &[PathBuf]) -> io::Result<String> {
+    path_words_for(Shell::from_profile(profile), paths)
 }
 
 #[cfg(test)]
@@ -321,5 +484,142 @@ mod tests {
         // A clipboard answer to the largest text still fits one terminal input.
         let base64 = TEXT_LIMIT.div_ceil(3) * 4;
         assert!(base64 + "\x1b]52;c;\x1b\\".len() <= INPUT_LIMIT);
+    }
+    #[test]
+    fn path_words_quotes_each_shell_dialect_literally_and_enforces_limits() {
+        let paths = [
+            PathBuf::from(r"C:\work\first file.txt"),
+            PathBuf::from(r"C:\work\my 'quoted' folder"),
+            PathBuf::from(r"\\server\share\notes 📁"),
+        ];
+        let piro = path_words(Profile::Piro, &paths).unwrap();
+        assert_eq!(
+            piro,
+            r"'C:\work\first file.txt' 'C:\work\my ''quoted'' folder' '\\server\share\notes 📁' "
+        );
+        let checked = prepare_paste(&piro).unwrap();
+        assert!(!checked.needs_review());
+        assert_eq!(checked.text(), piro);
+
+        // PowerShell doubles ASCII and Unicode single quotes so curly apostrophes stay literal.
+        let curly = PathBuf::from("C:\\work\\O\u{2019}Brien \u{2018}a\u{201a}b\u{201b} '$HOME.txt");
+        assert_eq!(
+            path_word_for(Shell::PowerShell, &curly).unwrap(),
+            "'C:\\work\\O\u{2019}\u{2019}Brien \u{2018}\u{2018}a\u{201a}\u{201a}b\u{201b}\u{201b} ''$HOME.txt'"
+        );
+
+        // POSIX shells (including Bash on Windows) use single quotes so $, backticks and \ never expand.
+        let posix = PathBuf::from(r#"C:\work\$HOME\`id`\O'Brien.txt"#);
+        assert_eq!(
+            path_word_for(Shell::Posix, &posix).unwrap(),
+            r#"'C:\work\$HOME\`id`\O'\''Brien.txt'"#
+        );
+
+        // Fish escapes backslashes and apostrophes inside single quotes.
+        assert_eq!(
+            path_word_for(Shell::Fish, &posix).unwrap(),
+            r#"'C:\\work\\$HOME\\`id`\\O\'Brien.txt'"#
+        );
+
+        // Command Prompt double-quotes paths, preserves trailing backslashes with `.`,
+        // and rejects expansion metacharacters.
+        assert_eq!(
+            path_words_for(Shell::Cmd, &paths).unwrap(),
+            r#""C:\work\first file.txt" "C:\work\my 'quoted' folder" "\\server\share\notes 📁" "#
+        );
+        assert_eq!(
+            path_words_for(
+                Shell::Cmd,
+                &[PathBuf::from(r"C:\"), PathBuf::from(r"D:\two files.txt")],
+            )
+            .unwrap(),
+            r#""C:\." "D:\two files.txt" "#
+        );
+        for bad in [r"C:\%TEMP%\a", r"C:\!var!\a", r#"C:\a"b"#] {
+            assert!(path_word_for(Shell::Cmd, Path::new(bad)).is_err());
+        }
+
+        // Piro path quoting matches the Piro shell lexer's `quoted` helper.
+        for path in &paths {
+            assert_eq!(
+                path_word_for(Shell::Piro, path).unwrap(),
+                crate::shell::quoted(path.to_str().unwrap()).unwrap()
+            );
+        }
+
+        assert_eq!(path_words(Profile::Piro, &[]).unwrap(), "");
+        assert!(
+            path_words(
+                Profile::Piro,
+                &[PathBuf::from("safe.txt"), PathBuf::from("bad\nname.txt")],
+            )
+            .is_err()
+        );
+
+        // Count and byte boundaries are exact with tiny fixtures.
+        let two = [PathBuf::from("ab"), PathBuf::from("cd")];
+        // `'ab' 'cd' ` is 10 bytes.
+        assert_eq!(
+            path_words_with(Shell::Piro, &two, 2, 10).unwrap(),
+            "'ab' 'cd' "
+        );
+        assert!(path_words_with(Shell::Piro, &two, 1, 100).is_err());
+        assert!(path_words_with(Shell::Piro, &two, 2, 9).is_err());
+        // Single escaping-heavy path fails mid-stream within the byte budget.
+        assert!(path_words_with(Shell::Posix, &[PathBuf::from("''''''")], 1, 12).is_err());
+
+        // Precomputed line count matches `split_inclusive('\n').count()` for every shape.
+        for sample in ["", "abc", "\n", "a\n", "a\nb", "a\r\nb\r", "\n\n"] {
+            let checked = prepare_paste(sample).unwrap();
+            assert_eq!(
+                checked.lines(),
+                checked.text().split_inclusive('\n').count(),
+                "{sample:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_drive_root_and_following_path_stay_separate_windows_argv() {
+        use windows::Win32::{
+            Foundation::{HLOCAL, LocalFree},
+            UI::Shell::CommandLineToArgvW,
+        };
+        use windows_core::PCWSTR;
+
+        let parse_argv = |cmdline: &str| -> Vec<String> {
+            let wide: Vec<u16> = cmdline.encode_utf16().chain(Some(0)).collect();
+            let mut argc = 0i32;
+            // SAFETY: `wide` is NUL-terminated and outlives the call. When
+            // non-null, `argv` is an array of `argc` NUL-terminated UTF-16
+            // pointers owned by a single `LocalAlloc` block freed once via
+            // `LocalFree` before returning.
+            unsafe {
+                let argv = CommandLineToArgvW(PCWSTR(wide.as_ptr()), &mut argc);
+                assert!(!argv.is_null());
+                let slice = std::slice::from_raw_parts(argv, argc as usize);
+                let out = slice
+                    .iter()
+                    .map(|p| p.to_string().unwrap())
+                    .collect::<Vec<_>>();
+                let _ = LocalFree(Some(HLOCAL(argv.cast())));
+                out
+            }
+        };
+
+        // Control: raw `"C:\"` before another argument merges in Windows CRT parsing.
+        let broken = parse_argv(r#"prog.exe "C:\" "D:\two files.txt""#);
+        assert_ne!(broken, vec!["prog.exe", r"C:\", r"D:\two files.txt"]);
+
+        let formatted = path_words_for(
+            Shell::Cmd,
+            &[PathBuf::from(r"C:\"), PathBuf::from(r"D:\two files.txt")],
+        )
+        .unwrap();
+        assert_eq!(
+            parse_argv(&format!("prog.exe {formatted}")),
+            vec!["prog.exe", r"C:\.", r"D:\two files.txt"]
+        );
     }
 }

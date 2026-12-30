@@ -159,7 +159,7 @@ anything; network paths, other URL schemes and links to files are ignored.
 | Ctrl+Shift+D / Ctrl+Shift+E | Toggle side-by-side or stacked panes. Drag the divider to resize |
 | Ctrl+Shift+C / Ctrl+Insert | Copy the terminal selection, even after a program redrew the screen under it. Never interrupts |
 | Ctrl+C | Copy while text is highlighted, otherwise interrupt the program. Copying clears the highlight |
-| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text or a screenshot. Multiline input opens a review |
+| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste text, a screenshot or (on Windows) copied files and folders. Multiline input opens a review |
 | Ctrl+Shift+I | Use the image when the clipboard offers both text and an image |
 | Ctrl+Shift+A | Select terminal contents including scrollback |
 | Ctrl+Shift+Enter | [Compose](#composing-input) input in a text editor, starting from the highlighted text |

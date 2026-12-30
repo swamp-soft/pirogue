@@ -279,7 +279,8 @@ impl Workbench {
                 self.page = Page::Terminal;
             }
             Intent::Insert(path) => {
-                self.terminals.insert(self.theme.paint(), &self.root, path);
+                self.terminals
+                    .insert(ctx, self.theme.paint(), &self.root, path);
                 self.page = Page::Terminal;
             }
             Intent::SearchAt(path) => {

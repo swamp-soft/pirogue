@@ -81,6 +81,7 @@ impl Terminal {
             state: Arc::new(FairMutex::new(state)),
             proxy,
             tx,
+            paste_gen: Arc::new(Mutex::new(0)),
             child_pid: Some(demo.pid()),
             session: format!("{:032x}", u128::from_ne_bytes(seed)),
             size,
